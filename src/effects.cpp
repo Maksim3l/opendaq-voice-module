@@ -73,14 +73,14 @@ public:
         shifter.prepare(rate);
         sampleRate = rate;
         average = bend = 0.0;
-        heard = 0.0;
+        heard = sounding = pause = lift = 0.0;
     }
     void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
     {
         for (size_t at = 0; at < count; at += Step)
         {
             const size_t part = std::min(Step, count - at);
-            const double melody = followMelody(part / sampleRate) * (values[3] - 1.0);
+            const double melody = followMelody(part / sampleRate) * (values[3] - 1.0) + followLift(part / sampleRate) * values[4];
             const double ratio = std::pow(2.0, values[0] / 12.0);
             // Without KeepVoiceSize the formants move along, as when a tape runs at another speed.
             shifter.process(input + at, output + at, part, ratio * std::pow(2.0, melody / 12.0),
@@ -111,9 +111,95 @@ private:
         return bend;
     }
 
+    /// From 0 to 1 while one sound is held, so long vowels glide and short ones stay as they are.
+    double followLift(double seconds)
+    {
+        if (shifter.detectedPeriod() > 0.0)
+        {
+            sounding += seconds;
+            pause = 0.0;
+        }
+        else if ((pause += seconds) > 0.05)
+            sounding = 0.0;
+        const double part = std::clamp((sounding - 0.1) / 0.4, 0.0, 1.0);
+        lift += (part * part * (3.0 - 2.0 * part) - lift) * (1.0 - std::exp(-seconds / 0.03));
+        return lift;
+    }
+
     GrainShifter shifter;
     double sampleRate = 48000.0;
     double average = 0.0, bend = 0.0, heard = 0.0;
+    double sounding = 0.0, pause = 0.0, lift = 0.0;
+};
+
+/// Pulls the voice onto the notes of a scale.
+class Autotune final : public Effect
+{
+public:
+    void prepare(double rate) override
+    {
+        shifter.prepare(rate);
+        sampleRate = rate;
+        note = glide = 0.0;
+        shift = 0.0;
+        singing = false;
+    }
+    void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
+    {
+        for (size_t at = 0; at < count; at += Step)
+        {
+            const size_t part = std::min(Step, count - at);
+            shifter.process(input + at, output + at, part, std::pow(2.0, follow(part / sampleRate, values) / 12.0), 1.0);
+        }
+    }
+
+private:
+    static constexpr size_t Step = 128;
+
+    double follow(double seconds, const std::vector<float>& values)
+    {
+        const double period = shifter.detectedPeriod();
+        if (period <= 0.0)
+        {
+            singing = false;
+            shift *= std::exp(-seconds / 0.05);
+            return shift;
+        }
+        const double pitch = 69.0 + 12.0 * std::log2(sampleRate / period / 440.0);
+        const double nearest = nearestNote(pitch, values[2] > 0.5f);
+        // Stay on a note until the voice is clearly closer to another one
+        if (!singing || std::fabs(pitch - nearest) + 0.3 < std::fabs(pitch - note))
+            note = nearest;
+        if (!singing)
+            glide = values[1] > 1.0f ? pitch : note;
+        singing = true;
+        glide += (note - glide) * (1.0 - std::exp(-seconds / std::max(values[1] / 1000.0, 1e-4)));
+        shift += ((glide - pitch) * values[0] - shift) * (1.0 - std::exp(-seconds / 0.004));
+        return shift = std::clamp(shift, -7.0, 7.0);
+    }
+
+    static double nearestNote(double pitch, bool allNotes)
+    {
+        if (allNotes)
+            return std::round(pitch);
+        // C, D, E, G and A: far enough apart to be heard as a tune
+        double best = pitch, distance = 100.0;
+        for (int candidate = static_cast<int>(pitch) - 3; candidate <= static_cast<int>(pitch) + 4; ++candidate)
+        {
+            const int step = ((candidate % 12) + 12) % 12;
+            if ((step == 0 || step == 2 || step == 4 || step == 7 || step == 9) && std::fabs(candidate - pitch) < distance)
+            {
+                best = candidate;
+                distance = std::fabs(candidate - pitch);
+            }
+        }
+        return best;
+    }
+
+    GrainShifter shifter;
+    double sampleRate = 48000.0;
+    double note = 0.0, glide = 0.0, shift = 0.0;
+    bool singing = false;
 };
 
 class FormantShift final : public Effect
@@ -274,7 +360,11 @@ const std::vector<EffectDefinition>& effectDefinitions()
           // The same as a Formant Shift block behind this one, without its delay.
           {"VoiceSize", "", 1.0, 0.6, 1.6},
           // Above 1 the voice rises and falls more than the speaker does, below 1 less.
-          {"Melody", "", 1.0, 0.0, 3.0}}, true, &make<PitchShift>},
+          {"Melody", "", 1.0, 0.0, 3.0},
+          // Semitones that a held sound glides up, or down below 0
+          {"Lift", "", 0.0, -8.0, 8.0}}, true, &make<PitchShift>},
+        {"VoiceAutotune", "Autotune", "Pulls the voice onto musical notes",
+         {{"Strength", "", 1.0, 0.0, 1.0}, {"Speed", "ms", 10.0, 0.0, 300.0}, {"AllNotes", "", 0.0, 0.0, 1.0, true}}, true, &make<Autotune>},
         {"VoiceFormantShift", "Formant Shift", "Makes the speaker sound larger or smaller at the same pitch",
          {{"Size", "", 1.0, 0.6, 1.6}}, true, &make<FormantShift>},
         {"VoiceOldRadio", "Old Radio", "Sounds like an announcer on a 1950s radio",

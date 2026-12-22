@@ -364,6 +364,50 @@ static void testPitch()
     }
 }
 
+static void testAutotune()
+{
+    const auto slide = make(6.0, [](double t)
+    {
+        const double phase = 2.0 * Pi * 150.0 * t - 150.0 * 0.1225 * (std::cos(2.0 * Pi * t) - 1.0);
+        double sum = 0.0;
+        for (int k = 1; k <= 12; ++k)
+            sum += std::sin(k * phase) / k;
+        return 0.2 * sum;
+    });
+    const auto offNote = [](const std::vector<float>& samples)
+    {
+        std::vector<double> off;
+        for (size_t at = 96000; at + 4800 <= samples.size(); at += 1200)
+        {
+            const double note = 69.0 + 12.0 * std::log2(pitchOf({samples.begin() + at, samples.begin() + at + 4800}, 2400) / 440.0);
+            double nearest = 100.0;
+            for (int candidate = 36; candidate < 72; ++candidate)
+                for (const int step : {0, 2, 4, 7, 9})
+                    if (candidate % 12 == step)
+                        nearest = std::min(nearest, std::fabs(note - candidate));
+            off.push_back(nearest);
+        }
+        std::sort(off.begin(), off.end());
+        return off[off.size() * 3 / 4];
+    };
+    const double before = offNote(slide), after = offNote(runEffect("VoiceAutotune", slide, {1.0f, 0.0f, 0.0f}));
+    std::printf("  three quarters of the time within %.2f semitones of a note before, %.2f after\n", before, after);
+    CHECK(after < 0.3 && after < 0.5 * before);
+}
+
+static void testLift()
+{
+    const auto held = make(1.5, voiceTone);
+    for (const float lift : {-4.0f, 0.0f, 4.0f})
+    {
+        const auto out = runEffect("VoicePitchShift", held, {0.0f, 1.0f, 1.0f, 1.0f, lift});
+        const double start = pitchOf({out.begin() + 2400, out.begin() + 7200}, 2400), end = pitchOf(out);
+        std::printf("  lift %+.0f: %.0f Hz at the start, %.0f Hz held\n", lift, start, end);
+        CHECK(std::fabs(12.0 * std::log2(end / 200.0) - lift) < 0.3);
+        CHECK(std::fabs(12.0 * std::log2(start / 200.0)) < 0.8);
+    }
+}
+
 // One output feeds the speaker and a WAV file at the same time
 static void testRecording()
 {
@@ -750,6 +794,8 @@ int main(int argc, char** argv)
         {"numbers", testWholeNumbers},
         {"melody", testMelody},
         {"recording", testRecording},
+        {"autotune", testAutotune},
+        {"lift", testLift},
     };
     for (const auto& [name, test] : tests)
     {
