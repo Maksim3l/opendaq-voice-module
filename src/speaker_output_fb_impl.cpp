@@ -1,4 +1,5 @@
 #include <voice_fb_module/speaker_output_fb_impl.h>
+#include <voice_fb_module/audio_signal.h>
 #include <opendaq/custom_log.h>
 #include <opendaq/data_packet_ptr.h>
 #include <opendaq/event_packet_ids.h>
@@ -6,7 +7,6 @@
 #include <opendaq/function_block_type_factory.h>
 #include <coreobjects/unit_factory.h>
 #include <chrono>
-#include <cmath>
 
 BEGIN_NAMESPACE_VOICE_FB_MODULE
 
@@ -172,26 +172,6 @@ void SpeakerOutputFbImpl::processEvent(const EventPacketPtr& packet)
     restart();
 }
 
-unsigned SpeakerOutputFbImpl::readSampleRate() const
-{
-    if (!valueDescriptor.assigned() || valueDescriptor == NullDataDescriptor())
-        throw std::runtime_error("The connected signal has no data descriptor");
-    if (valueDescriptor.getSampleType() != SampleType::Float32 || valueDescriptor.getDimensions().getCount() > 0 ||
-        valueDescriptor.getRule().getType() != DataRuleType::Explicit)
-        throw std::runtime_error("Needs a signal of single Float32 samples");
-    if (!domainDescriptor.assigned() || domainDescriptor == NullDataDescriptor())
-        throw std::runtime_error("The connected signal has no time signal");
-    if (domainDescriptor.getRule().getType() != DataRuleType::Linear)
-        throw std::runtime_error("The time signal must have a linear rule");
-
-    const double delta = domainDescriptor.getRule().getParameters().get("delta");
-    const auto resolution = domainDescriptor.getTickResolution();
-    const double rate = static_cast<double>(resolution.getDenominator()) / (static_cast<double>(resolution.getNumerator()) * delta);
-    if (!(rate >= 8000.0 && rate <= 192000.0))
-        throw std::runtime_error(fmt::format("Sample rate {} Hz is outside 8000 to 192000 Hz", rate));
-    return static_cast<unsigned>(std::lround(rate));
-}
-
 void SpeakerOutputFbImpl::restart()
 {
     stream.close();
@@ -201,7 +181,7 @@ void SpeakerOutputFbImpl::restart()
 
     try
     {
-        sampleRate = readSampleRate();
+        sampleRate = readAudioSampleRate(valueDescriptor, domainDescriptor);
         buffer = std::make_unique<PlaybackBuffer>(sampleRate);
         updateGain();
 

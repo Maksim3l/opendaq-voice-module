@@ -32,7 +32,6 @@ private:
     void readSettings();
     void updateGain();
     void processEvent(const EventPacketPtr& packet);
-    unsigned readSampleRate() const;
     void restart();
 
     std::shared_ptr<AudioContext> audioContext;

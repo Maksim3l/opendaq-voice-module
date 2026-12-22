@@ -1,0 +1,233 @@
+#include <voice_fb_module/effects.h>
+#include <algorithm>
+#include <cmath>
+
+BEGIN_NAMESPACE_VOICE_FB_MODULE
+
+namespace
+{
+
+constexpr double Pi = 3.14159265358979323846;
+
+float fromDb(double db)
+{
+    return static_cast<float>(std::pow(10.0, db / 20.0));
+}
+
+float smoothing(double seconds, double sampleRate)
+{
+    return static_cast<float>(1.0 - std::exp(-1.0 / (std::max(seconds, 1e-5) * sampleRate)));
+}
+
+class NoiseGate final : public Effect
+{
+public:
+    void prepare(double rate) override
+    {
+        sampleRate = rate;
+        level = gain = 0.0f;
+        open = false;
+        hold = 0;
+    }
+
+    void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
+    {
+        const float openAt = fromDb(values[0]);
+        const float closeAt = openAt * 0.6f;  // about 4 dB lower, so the gate does not flutter
+        const float attack = smoothing(values[1] / 1000.0, sampleRate);
+        const float release = smoothing(values[2] / 1000.0, sampleRate);
+        const float fall = smoothing(0.01, sampleRate);
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            const float now = std::fabs(input[i]);
+            level = now > level ? now : level + (now - level) * fall;
+            if (level > openAt)
+            {
+                open = true;
+                hold = static_cast<int>(0.03 * sampleRate);
+            }
+            else if (level < closeAt && --hold <= 0)
+            {
+                hold = 0;
+                open = false;
+            }
+            gain += open ? (1.0f - gain) * attack : -gain * release;
+            output[i] = input[i] * gain;
+        }
+    }
+
+private:
+    double sampleRate = 48000.0;
+    float level = 0.0f;
+    float gain = 0.0f;
+    bool open = false;
+    int hold = 0;
+};
+
+class PitchShift final : public Effect
+{
+public:
+    void prepare(double rate) override { shifter.prepare(rate); }
+    void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
+    {
+        const double ratio = std::pow(2.0, values[0] / 12.0);
+        // Without KeepVoiceSize the formants move along, as when a tape runs at another speed.
+        shifter.process(input, output, count, ratio, std::pow(ratio, 1.0 - values[1]) / values[2]);
+    }
+
+private:
+    GrainShifter shifter;
+};
+
+class FormantShift final : public Effect
+{
+public:
+    void prepare(double rate) override { shifter.prepare(rate); }
+    void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
+    {
+        // A larger speaker has lower formants.
+        shifter.process(input, output, count, 1.0, 1.0 / values[0]);
+    }
+
+private:
+    GrainShifter shifter;
+};
+
+// Second order filters after the Audio EQ Cookbook.
+struct Filter
+{
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+
+    void set(double c0, double c1, double c2, double d0, double d1, double d2)
+    {
+        b0 = static_cast<float>(c0 / d0);
+        b1 = static_cast<float>(c1 / d0);
+        b2 = static_cast<float>(c2 / d0);
+        a1 = static_cast<float>(d1 / d0);
+        a2 = static_cast<float>(d2 / d0);
+    }
+    void highPass(double frequency, double q, double rate)
+    {
+        const double w = 2.0 * Pi * frequency / rate, c = std::cos(w), alpha = std::sin(w) / (2.0 * q);
+        set((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + alpha, -2 * c, 1 - alpha);
+    }
+    void lowPass(double frequency, double q, double rate)
+    {
+        const double w = 2.0 * Pi * frequency / rate, c = std::cos(w), alpha = std::sin(w) / (2.0 * q);
+        set((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + alpha, -2 * c, 1 - alpha);
+    }
+    void peak(double frequency, double q, double db, double rate)
+    {
+        const double w = 2.0 * Pi * frequency / rate, c = std::cos(w), alpha = std::sin(w) / (2.0 * q), a = std::pow(10.0, db / 40.0);
+        set(1 + alpha * a, -2 * c, 1 - alpha * a, 1 + alpha / a, -2 * c, 1 - alpha / a);
+    }
+    float run(float x)
+    {
+        const float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+};
+
+// Narrow band, heavy compression and valve-like distortion, with optional static.
+class OldRadio final : public Effect
+{
+public:
+    void prepare(double rate) override
+    {
+        sampleRate = rate;
+        lowCut[0] = lowCut[1] = highCut[0] = highCut[1] = presence = smooth = dcBlock = hiss = Filter{};
+        presence.peak(1700.0, 0.9, 5.0, rate);
+        smooth.lowPass(std::min(5000.0, 0.45 * rate), 0.7, rate);
+        dcBlock.highPass(80.0, 0.7, rate);
+        hiss.lowPass(std::min(3000.0, 0.45 * rate), 0.7, rate);
+        envelope = crackle = 0.0f;
+        lastLow = lastHigh = 0.0f;
+    }
+
+    void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
+    {
+        const float low = values[0], high = values[1], compression = values[2], drive = values[3], noise = values[4];
+        if (low != lastLow || high != lastHigh)
+        {
+            // The two Q values make one fourth order Butterworth filter.
+            const double top = std::min<double>(high, 0.45 * sampleRate);
+            lowCut[0].highPass(low, 0.541, sampleRate);
+            lowCut[1].highPass(low, 1.307, sampleRate);
+            highCut[0].lowPass(top, 0.541, sampleRate);
+            highCut[1].lowPass(top, 1.307, sampleRate);
+            lastLow = low;
+            lastHigh = high;
+        }
+        const float attack = smoothing(0.004, sampleRate), release = smoothing(0.15, sampleRate);
+        const float threshold = 0.03f;
+        const float slope = 0.85f * compression;  // 1 would hold every sound at one level
+        const float push = 1.0f + 7.0f * drive;
+        const float bias = 0.15f * drive;
+        const float level = 0.35f / std::tanh(0.35f * push);
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            float x = std::isfinite(input[i]) ? input[i] : 0.0f;
+            x = presence.run(highCut[1].run(highCut[0].run(lowCut[1].run(lowCut[0].run(x)))));
+
+            const float now = std::fabs(x);
+            envelope += (now - envelope) * (now > envelope ? attack : release);
+            if (envelope > threshold)
+                x *= std::pow(envelope / threshold, -slope);
+            x *= 1.0f + 5.0f * compression;
+
+            x = dcBlock.run(level * (std::tanh(push * x + bias) - std::tanh(bias)));
+            if (noise > 0.0f)
+            {
+                if (random() > 0.9998f)
+                    crackle = 0.5f * random();
+                crackle *= 0.97f;
+                x += noise * (0.12f * hiss.run(random()) + crackle);
+            }
+            output[i] = smooth.run(x);
+        }
+    }
+
+private:
+    float random()
+    {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<float>(static_cast<int32_t>(state)) / 2147483648.0f;
+    }
+
+    double sampleRate = 48000.0;
+    Filter lowCut[2], highCut[2], presence, smooth, dcBlock, hiss;
+    float envelope = 0.0f, crackle = 0.0f, lastLow = 0.0f, lastHigh = 0.0f;
+    uint32_t state = 1;
+};
+
+template <typename T>
+std::unique_ptr<Effect> make()
+{
+    return std::make_unique<T>();
+}
+
+}
+
+const std::vector<EffectDefinition>& effectDefinitions()
+{
+    static const std::vector<EffectDefinition> definitions = {
+        {"VoiceNoiseGate", "Noise Gate", "Silences the signal while it is quieter than the threshold",
+         {{"Threshold", "dB", -45.0, -80.0, 0.0}, {"Attack", "ms", 2.0, 0.1, 100.0}, {"Release", "ms", 80.0, 5.0, 1000.0}}, false, &make<NoiseGate>},
+        {"VoicePitchShift", "Pitch Shift", "Makes a voice higher or lower",
+         {{"Semitones", "", 0.0, -12.0, 12.0}, {"KeepVoiceSize", "", 1.0, 0.0, 1.0, true},
+          // The same as a Formant Shift block behind this one, without its delay.
+          {"VoiceSize", "", 1.0, 0.6, 1.6}}, true, &make<PitchShift>},
+        {"VoiceFormantShift", "Formant Shift", "Makes the speaker sound larger or smaller at the same pitch",
+         {{"Size", "", 1.0, 0.6, 1.6}}, true, &make<FormantShift>},
+        {"VoiceOldRadio", "Old Radio", "Sounds like a host on an old radio",
+         {{"LowCut", "Hz", 220.0, 50.0, 1000.0}, {"HighCut", "Hz", 3400.0, 1500.0, 8000.0}, {"Compression", "", 0.7, 0.0, 1.0},
+          {"Drive", "", 0.35, 0.0, 1.0}, {"Static", "", 0.0, 0.0, 1.0}}, true, &make<OldRadio>},
+    };
+    return definitions;
+}
+
+END_NAMESPACE_VOICE_FB_MODULE

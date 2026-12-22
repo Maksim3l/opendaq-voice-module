@@ -1,5 +1,6 @@
 // Plain executable: prints every failed check and returns 1 if there was one.
 // Arguments name the tests to run, so they can run side by side. Without arguments all run.
+#include <voice_fb_module/effects.h>
 #include <voice_fb_module/playback_buffer.h>
 #include <opendaq/opendaq.h>
 #include <algorithm>
@@ -13,7 +14,7 @@
 #include <thread>
 #include <vector>
 
-using daq::modules::voice_fb_module::PlaybackBuffer;
+using namespace daq::modules::voice_fb_module;
 
 static int failures = 0;
 
@@ -156,6 +157,63 @@ static void testClockDrift()
     }
 }
 
+// Through openDAQ: bypass returns the input, and the time of every packet is kept.
+static void testEffectBlocks()
+{
+    const auto instance = daq::Instance(".");
+    const auto context = instance.getContext();
+    const auto time = daq::SignalWithDescriptor(context, daq::DataDescriptorBuilder().setSampleType(daq::SampleType::Int64)
+                                                             .setTickResolution(daq::Ratio(1, 48000)).setRule(daq::LinearDataRule(1, 0))
+                                                             .setUnit(daq::Unit("s", -1, "seconds", "time")).build(), nullptr, "time");
+    const auto source = daq::SignalWithDescriptor(context, daq::DataDescriptorBuilder().setSampleType(daq::SampleType::Float32).build(), nullptr, "source");
+    source.setDomainSignal(time);
+
+    for (const auto& definition : effectDefinitions())
+    {
+        const auto block = instance.addFunctionBlock(definition.id);
+        block.setPropertyValue("Bypass", true);
+        for (const auto& parameter : definition.parameters)
+            if (!parameter.isSwitch)
+                block.setPropertyValue(parameter.name, parameter.high);
+        block.getInputPorts()[0].connect(source);
+        const auto reader = daq::PacketReader(block.getSignals()[0]);
+
+        size_t checked = 0;
+        size_t changed = 0;
+        for (int packetIndex = 0; packetIndex < 200; ++packetIndex)
+        {
+            if (packetIndex == 100)
+                block.setPropertyValue("Bypass", false);
+            const daq::Int offset = packetIndex * 128;
+            const auto timePacket = daq::DataPacket(time.getDescriptor(), 128, offset);
+            const auto packet = daq::DataPacketWithDomain(timePacket, source.getDescriptor(), 128);
+            auto* values = static_cast<float*>(packet.getRawData());
+            for (int i = 0; i < 128; ++i)
+                values[i] = sine(static_cast<size_t>(offset) + i);
+            source.sendPacket(packet);
+
+            for (const auto& received : reader.readAll())
+            {
+                if (received.getType() != daq::PacketType::Data)
+                    continue;
+                const auto data = received.asPtr<daq::IDataPacket>();
+                CHECK(data.getSampleCount() == 128);
+                CHECK(static_cast<daq::Int>(data.getDomainPacket().asPtr<daq::IDataPacket>().getOffset()) == offset);
+                const bool same = std::memcmp(data.getRawData(), values, 128 * sizeof(float)) == 0;
+                if (packetIndex < 100)
+                    CHECK(same);
+                else if (!same)
+                    ++changed;
+                ++checked;
+            }
+        }
+        CHECK(checked == 200);
+        std::printf("  %s: %zu of 100 packets changed after bypass was switched off\n", definition.id, changed);
+        CHECK(changed > 0);
+        instance.removeFunctionBlock(block);
+    }
+}
+
 static void testUnderrunRecovers()
 {
     Simulation simulation;
@@ -171,6 +229,180 @@ static void testUnderrunRecovers()
     simulation.run(1.0, 480, 480, 1.0, sine);
     CHECK(simulation.buffer.underruns() == 1);
     CHECK(std::fabs(simulation.played[24000] - simulation.played[24060]) > 0.0f);
+}
+
+// Runs an effect in blocks of 128 samples, like the function block does.
+static std::vector<float> runEffect(const char* id, const std::vector<float>& input, std::vector<float> values)
+{
+    for (const auto& definition : effectDefinitions())
+        if (std::strcmp(definition.id, id) == 0)
+        {
+            for (size_t i = values.size(); i < definition.parameters.size(); ++i)
+                values.push_back(static_cast<float>(definition.parameters[i].initial));
+            const auto effect = definition.create();
+            effect->prepare(Rate);
+            std::vector<float> output(input.size());
+            for (size_t at = 0; at < input.size(); at += 128)
+                effect->process(&input[at], &output[at], std::min<size_t>(128, input.size() - at), values);
+            return output;
+        }
+    CHECK(!"unknown effect");
+    return {};
+}
+
+static std::vector<float> make(double seconds, double (*source)(double))
+{
+    std::vector<float> samples(static_cast<size_t>(seconds * Rate));
+    for (size_t i = 0; i < samples.size(); ++i)
+        samples[i] = static_cast<float>(source(i / Rate));
+    return samples;
+}
+
+static double pureTone(double t) { return 0.3 * std::sin(2.0 * Pi * 200.0 * t); }
+
+// Ten harmonics of 200 Hz, loudest near formant.
+static double voiceTone(double t)
+{
+    double value = 0.0;
+    for (int h = 1; h <= 20; ++h)
+        value += std::exp(-std::pow((h * 200.0 - 1000.0) / 500.0, 2.0)) * std::sin(2.0 * Pi * 200.0 * h * t) + 0.3 * std::exp(-h / 2.0) * std::sin(2.0 * Pi * 200.0 * h * t);
+    return 0.1 * value;
+}
+
+static double level(const std::vector<float>& samples, double frequency)
+{
+    const size_t start = samples.size() / 2;
+    double re = 0.0, im = 0.0;
+    for (size_t i = start; i < samples.size(); ++i)
+    {
+        const double window = 0.5 - 0.5 * std::cos(2.0 * Pi * (i - start) / (samples.size() - start));
+        re += window * samples[i] * std::cos(2.0 * Pi * frequency * i / Rate);
+        im += window * samples[i] * std::sin(2.0 * Pi * frequency * i / Rate);
+    }
+    return std::sqrt(re * re + im * im) * 4.0 / (samples.size() - start);
+}
+
+static double loudness(const std::vector<float>& samples)
+{
+    double energy = 0.0;
+    for (size_t i = samples.size() / 2; i < samples.size(); ++i)
+        energy += samples[i] * samples[i];
+    return std::sqrt(energy / (samples.size() - samples.size() / 2));
+}
+
+// Pitch found by the best repeat, between 70 and 600 Hz.
+static double pitchOf(const std::vector<float>& samples)
+{
+    const size_t start = samples.size() / 2;
+    std::vector<double> match(700, 0.0);
+    double best = 0.0;
+    for (size_t lag = 80; lag < 686; ++lag)
+    {
+        double product = 0.0, energy = 1e-12, shifted = 1e-12;
+        for (size_t i = start; i < start + 9600; ++i)
+        {
+            product += samples[i] * samples[i - lag];
+            energy += samples[i] * samples[i];
+            shifted += samples[i - lag] * samples[i - lag];
+        }
+        match[lag] = product / std::sqrt(energy * shifted);
+        best = std::max(best, match[lag]);
+    }
+    for (size_t lag = 81; lag < 685; ++lag)
+        if (match[lag] > 0.9 * best && match[lag] >= match[lag - 1] && match[lag] >= match[lag + 1])
+            return Rate / lag;
+    return 0.0;
+}
+
+// Average frequency weighted by energy, over the harmonics of pitch.
+static double brightness(const std::vector<float>& samples, double pitch)
+{
+    double weighted = 0.0, total = 1e-12;
+    for (double f = pitch; f < 5000.0; f += pitch)
+    {
+        const double energy = std::pow(level(samples, f), 2.0);
+        weighted += f * energy;
+        total += energy;
+    }
+    return weighted / total;
+}
+
+static void testSilenceStaysSilent()
+{
+    const std::vector<float> silence(48000, 0.0f);
+    for (const auto& definition : effectDefinitions())
+    {
+        bool silent = true;
+        for (const float sample : runEffect(definition.id, silence, {}))
+            silent &= std::fabs(sample) < 1e-6f;
+        if (!silent)
+            std::printf("  %s\n", definition.id);
+        CHECK(silent);
+    }
+}
+
+static void testPitch()
+{
+    const auto up = runEffect("VoicePitchShift", make(1.5, pureTone), {12.0f, 0.0f});
+    std::printf("  200 Hz tone up 12: %.1f Hz, level at 400 Hz %.3f, at 200 Hz %.3f\n", pitchOf(up), level(up, 400.0), level(up, 200.0));
+    CHECK(std::fabs(pitchOf(up) - 400.0) < 6.0);
+    CHECK(level(up, 400.0) > 10.0 * level(up, 200.0));
+
+    const auto voice = make(1.5, voiceTone);
+    for (const float semitones : {-12.0f, -8.0f, -4.0f, 0.0f, 5.0f, 12.0f})
+    {
+        const auto shifted = runEffect("VoicePitchShift", voice, {semitones, 1.0f});
+        const double wanted = 200.0 * std::pow(2.0, semitones / 12.0);
+        const double found = pitchOf(shifted);
+        const double bright = brightness(shifted, wanted) / brightness(voice, 200.0);
+        std::printf("  voice %+.0f: %.1f Hz, wanted %.1f, formants x%.2f, loudness x%.2f\n", semitones, found, wanted, bright, loudness(shifted) / loudness(voice));
+        CHECK(std::fabs(found / wanted - 1.0) < 0.02);
+        CHECK(std::fabs(bright - 1.0) < 0.2);
+        CHECK(std::fabs(std::log2(loudness(shifted) / loudness(voice))) < 0.75);
+    }
+}
+
+static void testFormant()
+{
+    const auto voice = make(1.5, voiceTone);
+    const auto both = runEffect("VoicePitchShift", voice, {-7.0f, 1.0f, 1.17f});
+    const double lowered = 200.0 * std::pow(2.0, -7.0 / 12.0);
+    CHECK(std::fabs(pitchOf(both) / lowered - 1.0) < 0.02);
+    CHECK(std::fabs(brightness(both, lowered) / brightness(voice, 200.0) * 1.17 - 1.0) < 0.15);
+    for (const float size : {0.8f, 1.0f, 1.2f, 1.4f})
+    {
+        const auto shifted = runEffect("VoiceFormantShift", voice, {size});
+        const double bright = brightness(shifted, 200.0) / brightness(voice, 200.0);
+        std::printf("  size %.1f: %.1f Hz, formants x%.2f\n", size, pitchOf(shifted), bright);
+        CHECK(std::fabs(pitchOf(shifted) - 200.0) < 4.0);
+        CHECK(std::fabs(bright * size - 1.0) < 0.15);
+    }
+}
+
+static void testGate()
+{
+    const auto quiet = make(1.0, [](double t) { return 0.002 * std::sin(2.0 * Pi * 200.0 * t); });
+    const auto loud = make(1.0, pureTone);
+    CHECK(loudness(runEffect("VoiceNoiseGate", quiet, {})) < 0.01 * loudness(quiet));
+    CHECK(std::fabs(loudness(runEffect("VoiceNoiseGate", loud, {})) / loudness(loud) - 1.0) < 0.01);
+}
+
+static void testRadio()
+{
+    const auto at = [](double frequency, double amplitude)
+    {
+        std::vector<float> tone(48000);
+        for (size_t i = 0; i < tone.size(); ++i)
+            tone[i] = static_cast<float>(amplitude * std::sin(2.0 * Pi * frequency * i / Rate));
+        const auto out = runEffect("VoiceOldRadio", tone, {});
+        CHECK(*std::max_element(out.begin(), out.end()) < 1.0f);
+        return loudness(out);
+    };
+    const double middle = at(1000.0, 0.1), low = at(60.0, 0.1), high = at(9000.0, 0.1), quiet = at(1000.0, 0.01);
+    std::printf("  60 Hz x%.4f, 9 kHz x%.4f of 1 kHz; 20 dB quieter in, %.1f dB quieter out\n", low / middle, high / middle, 20.0 * std::log10(middle / quiet));
+    CHECK(low < 0.05 * middle);
+    CHECK(high < 0.05 * middle);
+    CHECK(middle / quiet < 6.0);
 }
 
 // Uses miniaudio's null backend, so no sound device is opened.
@@ -231,6 +463,9 @@ int main(int argc, char** argv)
         {"silent", testStartsSilent},   {"tone", testPlaysTone},
         {"limiter", testLimiter},              {"drift", testClockDrift},
         {"underrun", testUnderrunRecovers}, {"chain", testChainInOpenDaq},
+        {"silence", testSilenceStaysSilent}, {"pitch", testPitch},
+        {"formant", testFormant},              {"gate", testGate},
+        {"radio", testRadio},                  {"blocks", testEffectBlocks},
     };
     for (const auto& [name, test] : tests)
     {

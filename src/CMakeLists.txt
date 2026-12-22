@@ -3,6 +3,9 @@ add_library(voice_fb_module SHARED
   voice_fb_module_impl.cpp
   audio_io.cpp
   playback_buffer.cpp
+  grain_shifter.cpp
+  effects.cpp
+  effect_fb_impl.cpp
   mic_input_fb_impl.cpp
   speaker_output_fb_impl.cpp
 )

@@ -1,4 +1,5 @@
 #include <voice_fb_module/voice_fb_module_impl.h>
+#include <voice_fb_module/effect_fb_impl.h>
 #include <voice_fb_module/mic_input_fb_impl.h>
 #include <voice_fb_module/speaker_output_fb_impl.h>
 #include <voice_fb_module/version.h>
@@ -21,6 +22,8 @@ DictPtr<IString, IFunctionBlockType> VoiceFbModule::onGetAvailableFunctionBlockT
     auto types = Dict<IString, IFunctionBlockType>();
     for (const auto& type : {MicInputFbImpl::CreateType(), SpeakerOutputFbImpl::CreateType()})
         types.set(type.getId(), type);
+    for (const auto& definition : effectDefinitions())
+        types.set(definition.id, EffectFbImpl::CreateType(definition));
     return types;
 }
 
@@ -33,6 +36,10 @@ FunctionBlockPtr VoiceFbModule::onCreateFunctionBlock(const StringPtr& id,
         return createWithImplementation<IFunctionBlock, MicInputFbImpl>(audioContext, context, parent, localId);
     if (id == SpeakerOutputFbImpl::CreateType().getId())
         return createWithImplementation<IFunctionBlock, SpeakerOutputFbImpl>(audioContext, context, parent, localId);
+
+    for (const auto& definition : effectDefinitions())
+        if (id == definition.id)
+            return createWithImplementation<IFunctionBlock, EffectFbImpl>(definition, context, parent, localId);
 
     LOG_W("Function block \"{}\" not found", id);
     DAQ_THROW_EXCEPTION(NotFoundException, "Function block not found");
