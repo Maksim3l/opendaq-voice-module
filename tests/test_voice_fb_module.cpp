@@ -389,20 +389,44 @@ static void testGate()
 
 static void testRadio()
 {
-    const auto at = [](double frequency, double amplitude)
+    const auto play = [](double amplitude)
     {
-        std::vector<float> tone(48000);
-        for (size_t i = 0; i < tone.size(); ++i)
-            tone[i] = static_cast<float>(amplitude * std::sin(2.0 * Pi * frequency * i / Rate));
-        const auto out = runEffect("VoiceOldRadio", tone, {});
+        // All three at once: the block levels the voice, so a tone alone would just be turned up.
+        std::vector<float> tones(48000);
+        for (size_t i = 0; i < tones.size(); ++i)
+            for (const double frequency : {60.0, 1000.0, 9000.0})
+                tones[i] += static_cast<float>(amplitude * std::sin(2.0 * Pi * frequency * i / Rate));
+        const auto out = runEffect("VoiceOldRadio", tones, {});
         CHECK(*std::max_element(out.begin(), out.end()) < 1.0f);
-        return loudness(out);
+        return out;
     };
-    const double middle = at(1000.0, 0.1), low = at(60.0, 0.1), high = at(9000.0, 0.1), quiet = at(1000.0, 0.01);
+    const auto out = play(0.1);
+    const double middle = level(out, 1000.0), low = level(out, 60.0), high = level(out, 9000.0), quiet = level(play(0.01), 1000.0);
     std::printf("  60 Hz x%.4f, 9 kHz x%.4f of 1 kHz; 20 dB quieter in, %.1f dB quieter out\n", low / middle, high / middle, 20.0 * std::log10(middle / quiet));
     CHECK(low < 0.05 * middle);
     CHECK(high < 0.05 * middle);
     CHECK(middle / quiet < 6.0);
+
+    // Speech with pauses over a noise floor: the pauses must not come closer to the speech.
+    std::vector<float> talk(4 * 48000);
+    uint32_t state = 1;
+    const auto speaking = [](size_t i) { return i / 24000 % 2 == 0; };
+    for (size_t i = 0; i < talk.size(); ++i)
+    {
+        state = state * 1664525u + 1013904223u;
+        talk[i] = 0.003f * static_cast<float>(static_cast<int32_t>(state)) / 2147483648.0f + (speaking(i) ? 0.15f * static_cast<float>(voiceTone(i / Rate)) : 0.0f);
+    }
+    const auto gap = [&](const std::vector<float>& samples)
+    {
+        double loud = 0.0, still = 0.0;
+        for (size_t i = 96000; i < samples.size(); ++i)
+            if (i % 24000 > 12000)
+                (speaking(i) ? loud : still) += samples[i] * samples[i];
+        return 10.0 * std::log10(loud / still);
+    };
+    const double before = gap(talk), after = gap(runEffect("VoiceOldRadio", talk, {}));
+    std::printf("  pauses %.0f dB under speech before, %.0f dB after\n", before, after);
+    CHECK(after >= before);
 }
 
 // Uses miniaudio's null backend, so no sound device is opened.

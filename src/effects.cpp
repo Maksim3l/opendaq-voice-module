@@ -139,11 +139,12 @@ public:
     {
         sampleRate = rate;
         lowCut[0] = lowCut[1] = highCut[0] = highCut[1] = presence = smooth = dcBlock = hiss = Filter{};
-        presence.peak(1700.0, 0.9, 5.0, rate);
-        smooth.lowPass(std::min(5000.0, 0.45 * rate), 0.7, rate);
+        presence.peak(2500.0, 0.8, 5.0, rate);
+        smooth.lowPass(std::min(7000.0, 0.45 * rate), 0.7, rate);
         dcBlock.highPass(80.0, 0.7, rate);
         hiss.lowPass(std::min(3000.0, 0.45 * rate), 0.7, rate);
         envelope = crackle = 0.0f;
+        speech = QuietestSpeech;
         lastLow = lastHigh = 0.0f;
     }
 
@@ -162,8 +163,8 @@ public:
             lastHigh = high;
         }
         const float attack = smoothing(0.004, sampleRate), release = smoothing(0.15, sampleRate);
-        const float threshold = 0.03f;
         const float slope = 0.85f * compression;  // 1 would hold every sound at one level
+        const float speechRise = smoothing(0.05, sampleRate), speechFall = smoothing(3.0, sampleRate);
         const float push = 1.0f + 7.0f * drive;
         const float bias = 0.15f * drive;
         const float level = 0.35f / std::tanh(0.35f * push);
@@ -175,9 +176,15 @@ public:
 
             const float now = std::fabs(x);
             envelope += (now - envelope) * (now > envelope ? attack : release);
-            if (envelope > threshold)
-                x *= std::pow(envelope / threshold, -slope);
-            x *= 1.0f + 5.0f * compression;
+            // Bring the voice to one level first, so a quiet microphone sounds the same as a loud one.
+            speech = std::max(QuietestSpeech, speech + (envelope - speech) * (envelope > speech ? speechRise : speechFall));
+            const float relative = envelope / speech;
+            x *= 0.22f / speech;
+            // Even out the voice, but turn down what is far below it. Lifting that would only bring up noise.
+            if (relative > NoiseLimit)
+                x *= std::pow(relative, -0.6f * slope);
+            else
+                x *= std::pow(NoiseLimit, -0.6f * slope) * (relative / NoiseLimit) * (relative / NoiseLimit);
 
             x = dcBlock.run(level * (std::tanh(push * x + bias) - std::tanh(bias)));
             if (noise > 0.0f)
@@ -198,7 +205,11 @@ private:
         return static_cast<float>(static_cast<int32_t>(state)) / 2147483648.0f;
     }
 
+    static constexpr float QuietestSpeech = 0.004f;
+    static constexpr float NoiseLimit = 0.3f;  // about 10 dB under the voice
+
     double sampleRate = 48000.0;
+    float speech = QuietestSpeech;
     Filter lowCut[2], highCut[2], presence, smooth, dcBlock, hiss;
     float envelope = 0.0f, crackle = 0.0f, lastLow = 0.0f, lastHigh = 0.0f;
     uint32_t state = 1;
@@ -224,8 +235,8 @@ const std::vector<EffectDefinition>& effectDefinitions()
         {"VoiceFormantShift", "Formant Shift", "Makes the speaker sound larger or smaller at the same pitch",
          {{"Size", "", 1.0, 0.6, 1.6}}, true, &make<FormantShift>},
         {"VoiceOldRadio", "Old Radio", "Sounds like a host on an old radio",
-         {{"LowCut", "Hz", 220.0, 50.0, 1000.0}, {"HighCut", "Hz", 3400.0, 1500.0, 8000.0}, {"Compression", "", 0.7, 0.0, 1.0},
-          {"Drive", "", 0.35, 0.0, 1.0}, {"Static", "", 0.0, 0.0, 1.0}}, true, &make<OldRadio>},
+         {{"LowCut", "Hz", 180.0, 50.0, 1000.0}, {"HighCut", "Hz", 4500.0, 1500.0, 8000.0}, {"Compression", "", 0.5, 0.0, 1.0},
+          {"Drive", "", 0.2, 0.0, 1.0}, {"Static", "", 0.0, 0.0, 1.0}}, true, &make<OldRadio>},
     };
     return definitions;
 }
