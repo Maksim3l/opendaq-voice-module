@@ -93,7 +93,12 @@ AiVoiceFbImpl::AiVoiceFbImpl(const ContextPtr& ctx, const ComponentPtr& parent, 
     objPtr.addProperty(BoolPropertyBuilder("IgnoreNoise", True).setDescription("Stay silent for a keyboard and other sounds that are not speech. Switch it off to whisper. Only the Human model does this").build());
     objPtr.getOnPropertyValueWrite("IgnoreNoise") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args) { ignoreNoise = static_cast<bool>(args.getValue()); };
     objPtr.addProperty(FloatPropertyBuilder("Delay", delay * 1000.0).setReadOnly(True).setUnit(Unit("ms")).build());
-    objPtr.getOnPropertyValueRead("Delay") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args) { args.setValue(delay * 1000.0); };
+    objPtr.getOnPropertyValueRead("Delay") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args) 
+    {
+        // The sound passes at once while there is no voice to speak with
+        std::scoped_lock lock(mutex);
+        args.setValue(speaking && !bypass ? delay * 1000.0 : 0.0);
+    };
     objPtr.addProperty(IntPropertyBuilder("LateCount", 0).setReadOnly(True).build());
     objPtr.getOnPropertyValueRead("LateCount") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args) { args.setValue(static_cast<Int>(lateCount)); };
 
