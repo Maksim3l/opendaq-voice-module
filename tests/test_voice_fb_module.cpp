@@ -549,6 +549,83 @@ static void testFileInput()
     std::filesystem::remove(std::filesystem::u8path(path));
 }
 
+static void testAiVoice()
+{
+    using namespace daq;
+    using namespace std::chrono_literals;
+    const std::string path = writeWav("voice fb ai test.wav");
+    const auto instance = Instance();
+    const auto file = instance.addFunctionBlock("VoiceFileInput");
+    const auto ai = instance.addFunctionBlock("VoiceAiVoice");
+    const auto status = [&] { return ai.getStatusContainer().getStatus("ComponentStatus").getValue().toStdString(); };
+    const auto message = [&] { return ai.getStatusContainer().getStatusMessage("ComponentStatus").toStdString(); };
+    const auto waitFor = [&](const std::string& wanted)
+    {
+        for (const auto end = std::chrono::steady_clock::now() + 20s; status() != wanted && std::chrono::steady_clock::now() < end;)
+            std::this_thread::sleep_for(20ms);
+        return status() == wanted;
+    };
+    file.setPropertyValue("File", path);
+    ai.getInputPorts()[0].connect(file.getSignals()[0]);
+    const auto reader = StreamReaderBuilder().setSignal(ai.getSignals()[0]).setValueReadType(SampleType::Float32).setDomainReadType(SampleType::Int64).setSkipEvents(true).build();
+    const auto collect = [&](std::chrono::milliseconds time)
+    {
+        std::vector<float> all, block(4800);
+        for (const auto end = std::chrono::steady_clock::now() + time; std::chrono::steady_clock::now() < end; std::this_thread::sleep_for(5ms))
+        {
+            SizeT count = block.size();
+            reader.read(block.data(), &count);
+            all.insert(all.end(), block.begin(), block.begin() + count);
+        }
+        return all;
+    };
+
+    // Without a voice the sound passes, and says what is needed
+    CHECK(status() == "Warning");
+    collect(100ms);
+    const auto same = collect(500ms);
+    CHECK(std::fabs(loudness(same) / (16000.0 / 32768.0 / 2.0 / std::sqrt(2.0)) - 1.0) < 0.05);
+
+    ai.setPropertyValue("VoiceFile", "missing.wav");
+    CHECK(waitFor("Error"));
+    std::printf("  missing: %s\n", message().c_str());
+    ai.setPropertyValue("VoiceFile", path);
+    std::this_thread::sleep_for(300ms);
+    CHECK(waitFor("Error") && message().find("too short") != std::string::npos);
+    std::printf("  one second: %s\n", message().c_str());
+    collect(100ms);
+    CHECK(loudness(collect(300ms)) > 0.1);
+
+    // The model itself, with a voice given in VOICE_FB_TEST_VOICE. It is not in the repository.
+    if (const char* voice = std::getenv("VOICE_FB_TEST_VOICE"))
+    {
+        ai.setPropertyValue("VoiceFile", voice);
+        file.setPropertyValue("File", voice);
+        CHECK(waitFor("Ok"));
+        collect(1500ms);
+        const auto sound = collect(8s);
+        std::printf("  %zu samples in 8 s, all %.4f, late %d\n", sound.size(), loudness(sound), static_cast<int>(ai.getPropertyValue("LateCount")));
+        CHECK(std::fabs(sound.size() / 384000.0 - 1.0) < 0.02);
+        CHECK(loudness(sound) > 0.01);
+        CHECK(static_cast<int>(ai.getPropertyValue("LateCount")) == 0);
+
+        // A wrong input is reported, and forgotten when it is right again
+        const auto device = instance.addDevice("daqref://device0");
+        ai.getInputPorts()[0].connect(device.getSignalsRecursive()[0]);
+        CHECK(waitFor("Error"));
+        ai.getInputPorts()[0].connect(file.getSignals()[0]);
+        CHECK(waitFor("Ok"));
+        // Removed while it learns
+        ai.setPropertyValue("VoiceFile", voice);
+        std::this_thread::sleep_for(50ms);
+    }
+    else
+        std::printf("  VOICE_FB_TEST_VOICE is not set, the model was not tested\n");
+    instance.removeFunctionBlock(ai);
+    instance.removeFunctionBlock(file);
+    std::filesystem::remove(std::filesystem::u8path(path));
+}
+
 int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -564,7 +641,7 @@ int main(int argc, char** argv)
         {"silence", testSilenceStaysSilent}, {"pitch", testPitch},
         {"formant", testFormant},              {"gate", testGate},
         {"radio", testRadio},                  {"blocks", testEffectBlocks},
-        {"file", testFileInput},
+        {"file", testFileInput},              {"ai", testAiVoice},
     };
     for (const auto& [name, test] : tests)
     {

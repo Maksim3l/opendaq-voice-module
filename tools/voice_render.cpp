@@ -1,4 +1,6 @@
 // Sends a mono 16 bit WAV file through a chain of effect blocks and writes the result.
+#include <chrono>
+#include <thread>
 #include <opendaq/opendaq.h>
 #include <algorithm>
 #include <cmath>
@@ -65,9 +67,16 @@ static void writeWav(const std::string& path, const std::vector<float>& samples,
 
 int main(int argc, char** argv)
 {
+    // At the speed of a microphone, for blocks that calculate on a thread of their own
+    const bool live = argc > 1 && std::string(argv[1]) == "--live";
+    if (live)
+    {
+        --argc;
+        ++argv;
+    }
     if (argc < 3)
     {
-        std::printf("Usage: voice_render <in.wav> <out.wav> [<block id> [<property>=<value>]...]...\n");
+        std::printf("Usage: voice_render [--live] <in.wav> <out.wav> [<block id> [<property>=<value>]...]...\n");
         return 1;
     }
     std::vector<float> samples;
@@ -103,15 +112,25 @@ int main(int argc, char** argv)
             }
             else if (block.assigned())
             {
-                block.setPropertyValue(arg.substr(0, equals), std::stod(arg.substr(equals + 1)));
+                const auto name = arg.substr(0, equals);
+                const auto value = arg.substr(equals + 1);
+                if (block.getProperty(name).getValueType() == daq::ctString)
+                    block.setPropertyValue(name, value);
+                else
+                    block.setPropertyValue(name, std::stod(value));
             }
         }
 
         const auto reader = daq::PacketReader(last);
         std::vector<float> result;
         const size_t blockSize = 128;
+        if (live)
+            std::this_thread::sleep_for(std::chrono::seconds(6)); // learning a voice
+        const auto start = std::chrono::steady_clock::now();
         for (size_t at = 0; at + blockSize <= samples.size(); at += blockSize)
         {
+            if (live)
+                std::this_thread::sleep_until(start + std::chrono::microseconds(at * 1000000 / rate));
             const auto timePacket = daq::DataPacket(time.getDescriptor(), blockSize, static_cast<daq::Int>(at));
             const auto packet = daq::DataPacketWithDomain(timePacket, source.getDescriptor(), blockSize);
             std::memcpy(packet.getRawData(), &samples[at], blockSize * sizeof(float));
@@ -125,6 +144,8 @@ int main(int argc, char** argv)
                 }
         }
         writeWav(argv[2], result, rate);
+        if (block.assigned() && block.hasProperty("LateCount"))
+            std::printf("late %d times\n", static_cast<int>(block.getPropertyValue("LateCount")));
         float peak = 0.0f;
         double energy = 0.0;
         for (const float sample : result)
