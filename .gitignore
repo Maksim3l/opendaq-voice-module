@@ -1,0 +1,14 @@
+/build*/
+/out/
+/.vs/
+/.vscode/
+
+# The AI models are downloaded, see the README
+*.onnx
+/voice_model/
+/human_model/
+
+# Recordings stay on your computer
+*.wav
+*.mp3
+!/sounds/crowd.wav
