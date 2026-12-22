@@ -364,6 +364,34 @@ static void testPitch()
     }
 }
 
+// One output feeds the speaker and a WAV file at the same time
+static void testRecording()
+{
+    using namespace daq;
+    using namespace std::chrono_literals;
+    const auto path = (std::filesystem::temp_directory_path() / "voice fb recording test.wav").u8string();
+    const auto instance = Instance();
+    const auto mic = instance.addFunctionBlock("VoiceMicInput");
+    const auto radio = instance.addFunctionBlock("VoiceOldRadio");
+    const auto speaker = instance.addFunctionBlock("VoiceSpeakerOutput");
+    const auto writer = instance.addFunctionBlock("AudioDeviceModuleWavWriter");
+    radio.getInputPorts()[0].connect(mic.getSignals()[0]);
+    speaker.getInputPorts()[0].connect(radio.getSignals()[0]);
+    writer.getInputPorts()[0].connect(radio.getSignals()[0]);
+    writer.setPropertyValue("FileName", path);
+    std::this_thread::sleep_for(300ms);
+    const auto recorder = writer.asPtr<IRecorder>();
+    recorder.startRecording();
+    CHECK(recorder.getIsRecording());
+    std::this_thread::sleep_for(2s);
+    recorder.stopRecording();
+    const auto size = std::filesystem::file_size(std::filesystem::u8path(path));
+    std::printf("  2 s recorded: %.2f s in the file, speaker %s\n", size / 4.0 / 48000.0, speaker.getStatusContainer().getStatus("ComponentStatus").getValue().toStdString().c_str());
+    CHECK(std::fabs(size / 4.0 / 48000.0 - 2.0) < 0.3);
+    CHECK(speaker.getStatusContainer().getStatus("ComponentStatus").getValue() == "Ok");
+    std::filesystem::remove(std::filesystem::u8path(path));
+}
+
 // A voice that slides up and down by 2 semitones around 150 Hz
 static void testMelody()
 {
@@ -721,6 +749,7 @@ int main(int argc, char** argv)
         {"file", testFileInput},              {"ai", testAiVoice},
         {"numbers", testWholeNumbers},
         {"melody", testMelody},
+        {"recording", testRecording},
     };
     for (const auto& [name, test] : tests)
     {
