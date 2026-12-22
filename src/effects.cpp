@@ -278,10 +278,10 @@ const std::vector<EffectDefinition>& effectDefinitions()
         {"VoiceFormantShift", "Formant Shift", "Makes the speaker sound larger or smaller at the same pitch",
          {{"Size", "", 1.0, 0.6, 1.6}}, true, &make<FormantShift>},
         {"VoiceOldRadio", "Old Radio", "Sounds like an announcer on a 1950s radio",
-         {{"LowCut", "Hz", 380.0, 50.0, 1000.0}, {"HighCut", "Hz", 3500.0, 1500.0, 8000.0}, {"Compression", "", 0.8, 0.0, 1.0},
-          {"Drive", "", 0.3, 0.0, 1.0}, {"Static", "", 0.0, 0.0, 1.0},
+         {{"LowCut", "Hz", 280.0, 50.0, 1000.0}, {"HighCut", "Hz", 3800.0, 1500.0, 8000.0}, {"Compression", "", 0.6, 0.0, 1.0},
+          {"Drive", "", 0.15, 0.0, 1.0}, {"Static", "", 0.0, 0.0, 1.0},
           // The narrow, nasal ring of an old horn speaker
-          {"Horn", "dB", 8.0, 0.0, 15.0}}, true, &make<OldRadio>},
+          {"Horn", "dB", 6.0, 0.0, 15.0}}, true, &make<OldRadio>},
     };
     return definitions;
 }
