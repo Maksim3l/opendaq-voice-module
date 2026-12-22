@@ -68,16 +68,52 @@ private:
 class PitchShift final : public Effect
 {
 public:
-    void prepare(double rate) override { shifter.prepare(rate); }
+    void prepare(double rate) override
+    {
+        shifter.prepare(rate);
+        sampleRate = rate;
+        average = bend = 0.0;
+        heard = 0.0;
+    }
     void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
     {
-        const double ratio = std::pow(2.0, values[0] / 12.0);
-        // Without KeepVoiceSize the formants move along, as when a tape runs at another speed.
-        shifter.process(input, output, count, ratio, std::pow(ratio, 1.0 - values[1]) / values[2]);
+        for (size_t at = 0; at < count; at += Step)
+        {
+            const size_t part = std::min(Step, count - at);
+            const double melody = followMelody(part / sampleRate) * (values[3] - 1.0);
+            const double ratio = std::pow(2.0, values[0] / 12.0);
+            // Without KeepVoiceSize the formants move along, as when a tape runs at another speed.
+            shifter.process(input + at, output + at, part, ratio * std::pow(2.0, melody / 12.0),
+                            std::pow(ratio, 1.0 - values[1]) / values[2]);
+        }
     }
 
 private:
+    static constexpr size_t Step = 128;
+    static constexpr double MostBend = 7.0;
+
+    /// How many semitones the voice is above or below its own average right now.
+    double followMelody(double seconds)
+    {
+        const double period = shifter.detectedPeriod();
+        double wanted = 0.0;
+        if (period > 0.0)
+        {
+            const double pitch = 12.0 * std::log2(sampleRate / period);
+            // Learn the average quickly at first, then over a few sentences.
+            heard += seconds;
+            const double distance = heard <= seconds ? 0.0 : pitch - average;
+            average = heard <= seconds ? pitch : average + distance * std::min(1.0, seconds / std::min(heard, 4.0));
+            wanted = std::clamp(pitch - average, -MostBend, MostBend);
+        }
+        // Slow enough that one wrong reading does not make the voice jump
+        bend += (wanted - bend) * (1.0 - std::exp(-seconds / (period > 0.0 ? 0.025 : 0.15)));
+        return bend;
+    }
+
     GrainShifter shifter;
+    double sampleRate = 48000.0;
+    double average = 0.0, bend = 0.0, heard = 0.0;
 };
 
 class FormantShift final : public Effect
@@ -138,19 +174,19 @@ public:
     void prepare(double rate) override
     {
         sampleRate = rate;
-        lowCut[0] = lowCut[1] = highCut[0] = highCut[1] = presence = smooth = dcBlock = hiss = Filter{};
+        lowCut[0] = lowCut[1] = highCut[0] = highCut[1] = presence = hornPeak = smooth = dcBlock = hiss = Filter{};
         presence.peak(2500.0, 0.8, 5.0, rate);
         smooth.lowPass(std::min(7000.0, 0.45 * rate), 0.7, rate);
         dcBlock.highPass(80.0, 0.7, rate);
         hiss.lowPass(std::min(3000.0, 0.45 * rate), 0.7, rate);
         envelope = crackle = 0.0f;
         speech = QuietestSpeech;
-        lastLow = lastHigh = 0.0f;
+        lastLow = lastHigh = lastHorn = 0.0f;
     }
 
     void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
     {
-        const float low = values[0], high = values[1], compression = values[2], drive = values[3], noise = values[4];
+        const float low = values[0], high = values[1], compression = values[2], drive = values[3], noise = values[4], horn = values[5];
         if (low != lastLow || high != lastHigh)
         {
             // The two Q values make one fourth order Butterworth filter.
@@ -162,6 +198,11 @@ public:
             lastLow = low;
             lastHigh = high;
         }
+        if (horn != lastHorn)
+        {
+            hornPeak.peak(1250.0, 1.4, horn, sampleRate);
+            lastHorn = horn;
+        }
         const float attack = smoothing(0.004, sampleRate), release = smoothing(0.15, sampleRate);
         const float slope = 0.85f * compression;  // 1 would hold every sound at one level
         const float speechRise = smoothing(0.05, sampleRate), speechFall = smoothing(3.0, sampleRate);
@@ -172,7 +213,7 @@ public:
         for (size_t i = 0; i < count; ++i)
         {
             float x = std::isfinite(input[i]) ? input[i] : 0.0f;
-            x = presence.run(highCut[1].run(highCut[0].run(lowCut[1].run(lowCut[0].run(x)))));
+            x = hornPeak.run(presence.run(highCut[1].run(highCut[0].run(lowCut[1].run(lowCut[0].run(x))))));
 
             const float now = std::fabs(x);
             envelope += (now - envelope) * (now > envelope ? attack : release);
@@ -210,8 +251,8 @@ private:
 
     double sampleRate = 48000.0;
     float speech = QuietestSpeech;
-    Filter lowCut[2], highCut[2], presence, smooth, dcBlock, hiss;
-    float envelope = 0.0f, crackle = 0.0f, lastLow = 0.0f, lastHigh = 0.0f;
+    Filter lowCut[2], highCut[2], presence, hornPeak, smooth, dcBlock, hiss;
+    float envelope = 0.0f, crackle = 0.0f, lastLow = 0.0f, lastHigh = 0.0f, lastHorn = 0.0f;
     uint32_t state = 1;
 };
 
@@ -231,12 +272,16 @@ const std::vector<EffectDefinition>& effectDefinitions()
         {"VoicePitchShift", "Pitch Shift", "Makes a voice higher or lower",
          {{"Semitones", "", 0.0, -12.0, 12.0}, {"KeepVoiceSize", "", 1.0, 0.0, 1.0, true},
           // The same as a Formant Shift block behind this one, without its delay.
-          {"VoiceSize", "", 1.0, 0.6, 1.6}}, true, &make<PitchShift>},
+          {"VoiceSize", "", 1.0, 0.6, 1.6},
+          // Above 1 the voice rises and falls more than the speaker does, below 1 less.
+          {"Melody", "", 1.0, 0.0, 3.0}}, true, &make<PitchShift>},
         {"VoiceFormantShift", "Formant Shift", "Makes the speaker sound larger or smaller at the same pitch",
          {{"Size", "", 1.0, 0.6, 1.6}}, true, &make<FormantShift>},
-        {"VoiceOldRadio", "Old Radio", "Sounds like a host on an old radio",
-         {{"LowCut", "Hz", 180.0, 50.0, 1000.0}, {"HighCut", "Hz", 4500.0, 1500.0, 8000.0}, {"Compression", "", 0.5, 0.0, 1.0},
-          {"Drive", "", 0.2, 0.0, 1.0}, {"Static", "", 0.0, 0.0, 1.0}}, true, &make<OldRadio>},
+        {"VoiceOldRadio", "Old Radio", "Sounds like an announcer on a 1950s radio",
+         {{"LowCut", "Hz", 380.0, 50.0, 1000.0}, {"HighCut", "Hz", 3500.0, 1500.0, 8000.0}, {"Compression", "", 0.8, 0.0, 1.0},
+          {"Drive", "", 0.3, 0.0, 1.0}, {"Static", "", 0.0, 0.0, 1.0},
+          // The narrow, nasal ring of an old horn speaker
+          {"Horn", "dB", 8.0, 0.0, 15.0}}, true, &make<OldRadio>},
     };
     return definitions;
 }

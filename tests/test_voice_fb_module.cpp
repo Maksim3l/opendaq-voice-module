@@ -293,7 +293,7 @@ static double loudness(const std::vector<float>& samples)
 }
 
 // Pitch found by the best repeat, between 70 and 600 Hz.
-static double pitchOf(const std::vector<float>& samples)
+static double pitchOf(const std::vector<float>& samples, size_t length = 9600)
 {
     const size_t start = samples.size() / 2;
     std::vector<double> match(700, 0.0);
@@ -301,7 +301,7 @@ static double pitchOf(const std::vector<float>& samples)
     for (size_t lag = 80; lag < 686; ++lag)
     {
         double product = 0.0, energy = 1e-12, shifted = 1e-12;
-        for (size_t i = start; i < start + 9600; ++i)
+        for (size_t i = start; i < start + length; ++i)
         {
             product += samples[i] * samples[i - lag];
             energy += samples[i] * samples[i];
@@ -361,6 +361,35 @@ static void testPitch()
         CHECK(std::fabs(found / wanted - 1.0) < 0.02);
         CHECK(std::fabs(bright - 1.0) < 0.2);
         CHECK(std::fabs(std::log2(loudness(shifted) / loudness(voice))) < 0.75);
+    }
+}
+
+// A voice that slides up and down by 2 semitones around 150 Hz
+static void testMelody()
+{
+    const auto voice = [](double t)
+    {
+        const double phase = 2.0 * Pi * 150.0 * t - 150.0 * 0.1225 / 1.0 * (std::cos(2.0 * Pi * t) - 1.0);
+        double sum = 0.0;
+        for (int k = 1; k <= 12; ++k)
+            sum += std::sin(k * phase) / k;
+        return 0.2 * sum;
+    };
+    const auto range = [](const std::vector<float>& samples)
+    {
+        std::vector<double> found;
+        for (size_t at = 96000; at + 4800 <= samples.size(); at += 1200)
+            found.push_back(pitchOf({samples.begin() + at, samples.begin() + at + 4800}, 2400));
+        std::sort(found.begin(), found.end());
+        return 12.0 * std::log2(found[found.size() * 9 / 10] / found[found.size() / 10]);
+    };
+    const auto input = make(6.0, voice);
+    const double plain = range(input);
+    for (const float melody : {0.0f, 1.0f, 2.0f})
+    {
+        const double got = range(runEffect("VoicePitchShift", input, {0.0f, 1.0f, 1.0f, melody}));
+        std::printf("  melody %.0f: moves over %.1f semitones, input %.1f\n", melody, got, plain);
+        CHECK(std::fabs(got - melody * plain) < 0.25 * plain + 0.2);
     }
 }
 
@@ -691,6 +720,7 @@ int main(int argc, char** argv)
         {"radio", testRadio},                  {"blocks", testEffectBlocks},
         {"file", testFileInput},              {"ai", testAiVoice},
         {"numbers", testWholeNumbers},
+        {"melody", testMelody},
     };
     for (const auto& [name, test] : tests)
     {
