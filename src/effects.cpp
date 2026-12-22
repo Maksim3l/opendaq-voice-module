@@ -202,6 +202,114 @@ private:
     bool singing = false;
 };
 
+/// Speaks on one note, with the ring of a metal tube.
+class Robot final : public Effect
+{
+public:
+    void prepare(double rate) override
+    {
+        shifter.prepare(rate);
+        sampleRate = rate;
+        ratio = 1.0;
+        tube.assign(static_cast<size_t>(rate / 40.0) + 2, 0.0f);
+        at = 0;
+    }
+    void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
+    {
+        const double pitch = values[0];
+        const size_t length = std::clamp<size_t>(static_cast<size_t>(sampleRate / pitch / 2.0), 1, tube.size() - 1);
+        const float metal = values[1], ring = 0.85f * metal;
+        for (size_t done = 0; done < count; done += Step)
+        {
+            const size_t part = std::min(Step, count - done);
+            const double period = shifter.detectedPeriod();
+            const double wanted = period > 0.0 ? std::clamp(pitch * period / sampleRate, 0.25, 4.0) : 1.0;
+            ratio += (wanted - ratio) * (1.0 - std::exp(-static_cast<double>(part) / sampleRate / 0.004));
+            shifter.process(input + done, output + done, part, ratio, 1.0);
+        }
+        for (size_t i = 0; i < count; ++i)
+        {
+            const float back = tube[(at + tube.size() - length) % tube.size()];
+            const float sound = output[i] + ring * back;
+            tube[at] = sound;
+            at = (at + 1) % tube.size();
+            output[i] = std::tanh(sound * (1.0f - 0.55f * metal));
+        }
+    }
+
+private:
+    static constexpr size_t Step = 128;
+    GrainShifter shifter;
+    double sampleRate = 48000.0, ratio = 1.0;
+    std::vector<float> tube;
+    size_t at = 0;
+};
+
+/// The echo of a room, from a bathroom to a stadium. The network is the public domain Freeverb.
+class Hall final : public Effect
+{
+public:
+    void prepare(double rate) override
+    {
+        static constexpr double Combs[] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617}, Spreads[] = {556, 441, 341, 225};
+        combs.clear();
+        spreads.clear();
+        for (const double length : Combs)
+            combs.push_back({std::vector<float>(static_cast<size_t>(length * rate / 44100.0) + 1), 0, 0.0f});
+        for (const double length : Spreads)
+            spreads.push_back({std::vector<float>(static_cast<size_t>(length * rate / 44100.0) + 1), 0, 0.0f});
+        before.assign(static_cast<size_t>(0.12 * rate) + 2, 0.0f);
+        at = 0;
+        sampleRate = rate;
+    }
+    void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
+    {
+        const float size = values[0], soft = values[1], amount = values[2];
+        const float again = 0.7f + 0.27f * size;
+        // A larger room answers later
+        const size_t wait = static_cast<size_t>((0.005 + 0.1 * size) * sampleRate);
+        for (size_t i = 0; i < count; ++i)
+        {
+            const float x = std::isfinite(input[i]) ? input[i] : 0.0f;
+            before[at] = x;
+            const float sound = 0.03f * before[(at + before.size() - wait) % before.size()];
+            at = (at + 1) % before.size();
+            float echo = 0.0f;
+            for (Line& line : combs)
+            {
+                float& cell = line.samples[line.at];
+                echo += cell;
+                line.last += (cell - line.last) * (1.0f - 0.8f * soft);
+                if (std::fabs(line.last) < 1e-15f)
+                    line.last = 0.0f;
+                cell = sound + line.last * again;
+                line.at = (line.at + 1) % line.samples.size();
+            }
+            for (Line& line : spreads)
+            {
+                float& cell = line.samples[line.at];
+                const float back = cell;
+                cell = echo + 0.5f * back;
+                echo = back - echo;
+                line.at = (line.at + 1) % line.samples.size();
+            }
+            output[i] = x + 3.0f * amount * echo;
+        }
+    }
+
+private:
+    struct Line
+    {
+        std::vector<float> samples;
+        size_t at;
+        float last;
+    };
+    std::vector<Line> combs, spreads;
+    std::vector<float> before;
+    size_t at = 0;
+    double sampleRate = 48000.0;
+};
+
 class FormantShift final : public Effect
 {
 public:
@@ -367,6 +475,10 @@ const std::vector<EffectDefinition>& effectDefinitions()
          {{"Strength", "", 1.0, 0.0, 1.0}, {"Speed", "ms", 10.0, 0.0, 300.0}, {"AllNotes", "", 0.0, 0.0, 1.0, true}}, true, &make<Autotune>},
         {"VoiceFormantShift", "Formant Shift", "Makes the speaker sound larger or smaller at the same pitch",
          {{"Size", "", 1.0, 0.6, 1.6}}, true, &make<FormantShift>},
+        {"VoiceRobot", "Robot", "Speaks on one note, like a machine",
+         {{"Pitch", "Hz", 110.0, 50.0, 300.0}, {"Metal", "", 0.5, 0.0, 1.0}}, true, &make<Robot>},
+        {"VoiceHall", "Hall", "Adds the echo of a room, from a bathroom to a stadium",
+         {{"Size", "", 0.6, 0.0, 1.0}, {"Softness", "", 0.4, 0.0, 1.0}, {"Echo", "", 0.35, 0.0, 1.0}}, false, &make<Hall>},
         {"VoiceOldRadio", "Old Radio", "Sounds like an announcer on a 1950s radio",
          {{"LowCut", "Hz", 280.0, 50.0, 1000.0}, {"HighCut", "Hz", 3800.0, 1500.0, 8000.0}, {"Compression", "", 0.6, 0.0, 1.0},
           {"Drive", "", 0.15, 0.0, 1.0}, {"Static", "", 0.0, 0.0, 1.0},

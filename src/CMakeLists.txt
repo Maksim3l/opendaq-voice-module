@@ -9,6 +9,8 @@ add_library(voice_fb_module SHARED
   ai_voice_fb_impl.cpp
   audio_file.cpp
   voice_model.cpp
+  human_voice.cpp
+  onnx_runtime.cpp
   file_input_fb_impl.cpp
   mic_input_fb_impl.cpp
   speaker_output_fb_impl.cpp
@@ -39,6 +41,10 @@ if (WIN32)
 endif()
 add_custom_target(voice_model
   COMMAND ${CMAKE_COMMAND} -DFOLDER=$<TARGET_FILE_DIR:voice_fb_module>/voice_model -P ${CMAKE_CURRENT_SOURCE_DIR}/../download_voice_model.cmake
+  USES_TERMINAL)
+
+add_custom_target(human_model
+  COMMAND ${CMAKE_COMMAND} -DFOLDER=$<TARGET_FILE_DIR:voice_fb_module>/human_model -P ${CMAKE_CURRENT_SOURCE_DIR}/../download_human_model.cmake
   USES_TERMINAL)
 
 opendaq_set_module_properties(voice_fb_module ${PROJECT_VERSION_MAJOR})

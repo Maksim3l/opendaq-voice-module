@@ -1,6 +1,7 @@
 #include <voice_fb_module/ai_voice_fb_impl.h>
 #include <voice_fb_module/audio_file.h>
 #include <voice_fb_module/audio_signal.h>
+#include <voice_fb_module/human_voice.h>
 #include <voice_fb_module/voice_model.h>
 #include <opendaq/custom_log.h>
 #include <opendaq/data_descriptor_factory.h>
@@ -10,6 +11,7 @@
 #include <opendaq/packet_factory.h>
 #include <opendaq/range_factory.h>
 #include <coreobjects/unit_factory.h>
+#include <coretypes/listobject_factory.h>
 #include <algorithm>
 #include <cmath>
 #define MA_NO_NODE_GRAPH
@@ -20,8 +22,6 @@
 
 BEGIN_NAMESPACE_VOICE_FB_MODULE
 
-// The model needs up to 460 ms of what comes next, the rest is time to calculate.
-static constexpr double DelaySeconds = 0.56;
 static constexpr double ShortestVoice = 2.0;
 static constexpr double LongestVoice = 20.0;
 
@@ -82,7 +82,16 @@ AiVoiceFbImpl::AiVoiceFbImpl(const ContextPtr& ctx, const ComponentPtr& parent, 
         voiceChanged = true;
         wake.notify_one();
     };
-    objPtr.addProperty(FloatPropertyBuilder("Delay", DelaySeconds * 1000.0).setReadOnly(True).setUnit(Unit("ms")).build());
+    objPtr.addProperty(SelectionProperty("Model", List<IString>("Quick", "Human"), 1));
+    objPtr.getOnPropertyValueWrite("Model") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args)
+    {
+        std::scoped_lock lock(mutex);
+        isHuman = static_cast<Int>(args.getValue()) == 1;
+        voiceChanged = true;
+        wake.notify_one();
+    };
+    objPtr.addProperty(FloatPropertyBuilder("Delay", delay * 1000.0).setReadOnly(True).setUnit(Unit("ms")).build());
+    objPtr.getOnPropertyValueRead("Delay") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args) { args.setValue(delay * 1000.0); };
     objPtr.addProperty(IntPropertyBuilder("LateCount", 0).setReadOnly(True).build());
     objPtr.getOnPropertyValueRead("LateCount") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args) { args.setValue(static_cast<Int>(lateCount)); };
 
@@ -195,19 +204,20 @@ void AiVoiceFbImpl::processData(const DataPacketPtr& packet)
     const auto* input = samples.read(packet);
     auto* output = static_cast<float*>(outputPacket.getRawData());
 
-    bool useVoice = false;
+    bool useVoice = false, isQuiet = false;
     unsigned rate = 0;
     {
         std::scoped_lock lock(mutex);
         rate = sampleRate;
         useVoice = speaking;
+        isQuiet = learning || voiceChanged && !voiceFile.empty(); // nobody wants to be heard with the own voice by accident
         std::fill_n(output, count, 0.0f);
         if (speaking)
         {
             heard.insert(heard.end(), input, input + count);
             wake.notify_one();
 
-            const int64_t first = received - static_cast<int64_t>(DelaySeconds * sampleRate);
+            const int64_t first = received - static_cast<int64_t>(delay * sampleRate);
             received += static_cast<int64_t>(count);
             while (!spoken.empty() && spokenStart < first)
             {
@@ -235,7 +245,7 @@ void AiVoiceFbImpl::processData(const DataPacketPtr& packet)
         }
     }
 
-    const float target = useVoice && !bypass ? 1.0f : 0.0f;
+    const float target = (useVoice || isQuiet) && !bypass ? 1.0f : 0.0f;
     const float step = 1.0f / (0.01f * rate);
     for (size_t i = 0; i < count; ++i)
     {
@@ -270,10 +280,10 @@ static std::vector<float> prepareVoice(const std::string& path)
 
 void AiVoiceFbImpl::run()
 {
-    std::unique_ptr<VoiceModel> model;
-    bool hasVoice = false;
+    std::unique_ptr<SpeechModel> model;
+    bool hasVoice = false, modelIsHuman = false;
     Resampler down, up;
-    std::vector<float> input, waiting, result, converted;
+    std::vector<float> input, waiting, converted;
     unsigned rate = 0;
 
     std::unique_lock lock(mutex);
@@ -286,7 +296,15 @@ void AiVoiceFbImpl::run()
         lock.unlock();
         showStatus();
     };
-    const auto needed = [&] { return static_cast<size_t>(std::max(1.0, std::ceil((static_cast<double>(VoiceModel::Chunk) - waiting.size()) * rate / VoiceModel::SampleRate))); };
+    const SpeechModel::Sink sink = [&](const std::vector<float>& result)
+    {
+        converted.clear();
+        up.process(result.data(), result.size(), converted);
+        std::scoped_lock guard(mutex);
+        if (speaking && !restart && !voiceChanged)
+            spoken.insert(spoken.end(), converted.begin(), converted.end());
+    };
+    const auto needed = [&] { return static_cast<size_t>(std::max(1.0, std::ceil((static_cast<double>(model->chunk()) - waiting.size()) * rate / VoiceModel::SampleRate))); };
     while (!stopping)
     {
         wake.wait(lock, [&] { return stopping || voiceChanged || (restart && hasVoice) || (speaking && heard.size() >= needed()); });
@@ -300,14 +318,23 @@ void AiVoiceFbImpl::run()
                 speaking = false;
                 hasVoice = false;
                 const std::string path = voiceFile;
+                const bool human = isHuman;
+                learning = !path.empty();
                 if (path.empty())
                     show(ComponentStatus::Warning, "Choose a recording of the voice to speak with");
                 else
                 {
                     show(ComponentStatus::Warning, "Learning the voice");
                     const auto voice = prepareVoice(path);
-                    if (!model)
-                        model = std::make_unique<VoiceModel>();
+                    if (!model || modelIsHuman != human)
+                    {
+                        model.reset();
+                        if (human)
+                            model = std::make_unique<HumanVoice>();
+                        else
+                            model = std::make_unique<VoiceModel>();
+                        modelIsHuman = human;
+                    }
                     model->learn(voice);
                     LOG_I("Learned the voice in \"{}\" from {:.1f} s", path, static_cast<double>(voice.size()) / VoiceModel::SampleRate);
                     show(ComponentStatus::Ok, "");
@@ -315,6 +342,7 @@ void AiVoiceFbImpl::run()
                 }
                 lock.lock();
                 restart = true;
+                learning = false;
                 continue;
             }
             if (restart)
@@ -323,7 +351,15 @@ void AiVoiceFbImpl::run()
                 rate = sampleRate;
                 if (rate == 0)
                     continue;
-                model->reset();
+                lock.unlock();
+                model->reset(); // waits for the last sound, which needs the lock
+                lock.lock();
+                if (sampleRate != rate || voiceChanged)
+                {
+                    restart = true;
+                    continue;
+                }
+                delay = model->delay();
                 down.prepare(rate, VoiceModel::SampleRate);
                 up.prepare(VoiceModel::SampleRate, rate);
                 waiting.clear();
@@ -347,28 +383,26 @@ void AiVoiceFbImpl::run()
             lock.unlock();
 
             down.process(input.data(), input.size(), waiting);
-            result.clear();
             size_t used = 0;
-            for (; waiting.size() - used >= VoiceModel::Chunk; used += VoiceModel::Chunk)
-                model->process(waiting.data() + used, result);
+            for (; waiting.size() - used >= model->chunk(); used += model->chunk())
+                model->process(waiting.data() + used, sink);
             waiting.erase(waiting.begin(), waiting.begin() + used);
-            converted.clear();
-            up.process(result.data(), result.size(), converted);
-
             lock.lock();
-            if (speaking && !restart && !voiceChanged)
-                spoken.insert(spoken.end(), converted.begin(), converted.end());
         }
         catch (const std::exception& e)
         {
             if (!lock.owns_lock())
                 lock.lock();
             speaking = false;
+            learning = false;
             hasVoice = false;
             show(ComponentStatus::Error, e.what());
             lock.lock();
         }
     }
+    if (lock.owns_lock())
+        lock.unlock();
+    model.reset(); // it may still be handing over sound
 }
 
 END_NAMESPACE_VOICE_FB_MODULE

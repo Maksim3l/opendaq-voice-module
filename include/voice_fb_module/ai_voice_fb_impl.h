@@ -46,6 +46,7 @@ private:
     DataDescriptorPtr outputDescriptor;
     std::atomic<bool> bypass{false};
     std::atomic<int64_t> lateCount{0};
+    std::atomic<double> delay{0.8}; // seconds
     float wet = 0.0f;
     bool wasLate = false;
 
@@ -53,6 +54,8 @@ private:
     std::condition_variable wake;
     bool stopping = false;
     bool voiceChanged = false;
+    bool learning = false;
+    bool isHuman = true;
     bool restart = false;
     bool speaking = false;
     std::string voiceFile;

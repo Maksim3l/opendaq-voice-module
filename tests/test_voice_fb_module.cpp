@@ -395,6 +395,46 @@ static void testAutotune()
     CHECK(after < 0.3 && after < 0.5 * before);
 }
 
+static void testRobot()
+{
+    // A voice that glides over an octave comes out on one note
+    const auto glide = make(4.0, [](double t)
+    {
+        const double phase = 2.0 * Pi * 120.0 * 4.0 / std::log(2.0) * (std::pow(2.0, t / 4.0) - 1.0);
+        double sum = 0.0;
+        for (int k = 1; k <= 12; ++k)
+            sum += std::sin(k * phase) / k;
+        return 0.2 * sum;
+    });
+    const auto out = runEffect("VoiceRobot", glide, {110.0f, 0.0f});
+    double low = 1000.0, high = 0.0;
+    for (size_t at = 48000; at + 4800 <= out.size(); at += 4800)
+    {
+        const double pitch = pitchOf({out.begin() + at, out.begin() + at + 4800}, 2400);
+        low = std::min(low, pitch);
+        high = std::max(high, pitch);
+    }
+    std::printf("  120 to 240 Hz comes out between %.0f and %.0f Hz\n", low, high);
+    CHECK(low > 105.0 && high < 115.0);
+}
+
+static void testHall()
+{
+    // Half a second of voice, then nothing: the echo goes on, fades, and lasts longer in a larger room
+    auto sound = make(4.0, [](double t) { return t < 0.5 ? voiceTone(t) : 0.0; });
+    double lasts[2] = {};
+    for (const int large : {0, 1})
+    {
+        const auto out = runEffect("VoiceHall", sound, {large ? 1.0f : 0.1f, 0.4f, 1.0f});
+        const auto part = [&](double from) { return loudness({out.begin() + static_cast<size_t>(from * 48000), out.begin() + static_cast<size_t>((from + 0.2) * 48000)}); };
+        lasts[large] = part(1.0);
+        std::printf("  %s: voice %.3f, echo after 0.5 s %.4f, after 3 s %.4f\n", large ? "stadium" : "small room", part(0.2), part(1.0), part(3.5));
+        CHECK(part(3.5) < 0.5 * part(1.0) + 1e-6);
+        CHECK(*std::max_element(out.begin(), out.end()) < 1.5f);
+    }
+    CHECK(lasts[1] > 0.005 && lasts[1] > 3.0 * lasts[0]);
+}
+
 static void testLift()
 {
     const auto held = make(1.5, voiceTone);
@@ -758,6 +798,18 @@ static void testAiVoice()
         CHECK(loudness(sound) > 0.01);
         CHECK(static_cast<int>(ai.getPropertyValue("LateCount")) == 0);
 
+        // The small model, and back
+        for (const int model : {0, 1})
+        {
+            ai.setPropertyValue("Model", model);
+            std::this_thread::sleep_for(100ms);
+            CHECK(waitFor("Ok"));
+            collect(1500ms);
+            CHECK(loudness(collect(3s)) > 0.01);
+            std::printf("  %s: delay %.0f ms, late %d\n", model ? "human" : "quick", static_cast<double>(ai.getPropertyValue("Delay")), static_cast<int>(ai.getPropertyValue("LateCount")));
+            CHECK(static_cast<int>(ai.getPropertyValue("LateCount")) == 0);
+        }
+
         // A wrong input is reported, and forgotten when it is right again
         const auto device = instance.addDevice("daqref://device0");
         ai.getInputPorts()[0].connect(device.getSignalsRecursive()[0]);
@@ -796,6 +848,8 @@ int main(int argc, char** argv)
         {"recording", testRecording},
         {"autotune", testAutotune},
         {"lift", testLift},
+        {"robot", testRobot},
+        {"hall", testHall},
     };
     for (const auto& [name, test] : tests)
     {
