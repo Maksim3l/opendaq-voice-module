@@ -1,0 +1,5 @@
+#pragma once
+#include <coretypes/common.h>
+
+#define BEGIN_NAMESPACE_VOICE_FB_MODULE BEGIN_NAMESPACE_OPENDAQ_MODULE(voice_fb_module)
+#define END_NAMESPACE_VOICE_FB_MODULE END_NAMESPACE_OPENDAQ_MODULE
