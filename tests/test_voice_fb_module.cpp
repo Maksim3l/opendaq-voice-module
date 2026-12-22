@@ -549,6 +549,40 @@ static void testFileInput()
     std::filesystem::remove(std::filesystem::u8path(path));
 }
 
+// Whole numbers come out as the same sound as decimals
+static void testWholeNumbers()
+{
+    using namespace daq;
+    const auto instance = Instance();
+    const auto context = instance.getContext();
+    const auto time = SignalWithDescriptor(context, DataDescriptorBuilder().setSampleType(SampleType::Int64).setTickResolution(Ratio(1, 48000))
+                                                        .setRule(LinearDataRule(1, 0)).setUnit(Unit("s", -1, "seconds", "time")).build(), nullptr, "time");
+    for (const auto type : {SampleType::Int16, SampleType::Int32})
+    {
+        const auto source = SignalWithDescriptor(context, DataDescriptorBuilder().setSampleType(type).build(), nullptr, "source");
+        source.setDomainSignal(time);
+        const auto block = instance.addFunctionBlock("VoiceNoiseGate");
+        block.setPropertyValue("Bypass", true);
+        block.getInputPorts()[0].connect(source);
+        const auto reader = PacketReader(block.getSignals()[0]);
+        const auto packet = DataPacketWithDomain(DataPacket(time.getDescriptor(), 4, 0), source.getDescriptor(), 4);
+        const double wanted[] = {0.0, 0.5, -0.5, -1.0};
+        for (int i = 0; i < 4; ++i)
+            if (type == SampleType::Int16)
+                static_cast<int16_t*>(packet.getRawData())[i] = static_cast<int16_t>(wanted[i] * 32768.0);
+            else
+                static_cast<int32_t*>(packet.getRawData())[i] = static_cast<int32_t>(wanted[i] * 2147483648.0);
+        source.sendPacket(packet);
+        int checked = 0;
+        for (const auto& received : reader.readAll())
+            if (received.getType() == PacketType::Data)
+                for (int i = 0; i < 4; ++i, ++checked)
+                    CHECK(static_cast<const float*>(received.asPtr<IDataPacket>().getData())[i] == static_cast<float>(wanted[i]));
+        CHECK(checked == 4);
+        instance.removeFunctionBlock(block);
+    }
+}
+
 static void testAiVoice()
 {
     using namespace daq;
@@ -565,6 +599,20 @@ static void testAiVoice()
             std::this_thread::sleep_for(20ms);
         return status() == wanted;
     };
+    // Nothing to play is no mistake of the blocks after it, and they start once there is something
+    const auto gate = instance.addFunctionBlock("VoiceNoiseGate");
+    const auto gateStatus = [&] { return gate.getStatusContainer().getStatus("ComponentStatus").getValue().toStdString(); };
+    auto wavReader = instance.addFunctionBlock("AudioDeviceModuleWavReader");
+    gate.getInputPorts()[0].connect(wavReader.getSignals()[0]);
+    ai.getInputPorts()[0].connect(gate.getSignals()[0]);
+    std::this_thread::sleep_for(50ms);
+    CHECK(gateStatus() == "Warning" && message().find("Waiting for sound") != std::string::npos);
+    wavReader.setPropertyValue("FilePath", path);
+    std::this_thread::sleep_for(50ms);
+    CHECK(gateStatus() == "Ok" && message().find("Waiting for sound") == std::string::npos);
+    instance.removeFunctionBlock(gate);
+    instance.removeFunctionBlock(wavReader);
+    wavReader = nullptr; // it keeps the file open
     file.setPropertyValue("File", path);
     ai.getInputPorts()[0].connect(file.getSignals()[0]);
     const auto reader = StreamReaderBuilder().setSignal(ai.getSignals()[0]).setValueReadType(SampleType::Float32).setDomainReadType(SampleType::Int64).setSkipEvents(true).build();
@@ -642,6 +690,7 @@ int main(int argc, char** argv)
         {"formant", testFormant},              {"gate", testGate},
         {"radio", testRadio},                  {"blocks", testEffectBlocks},
         {"file", testFileInput},              {"ai", testAiVoice},
+        {"numbers", testWholeNumbers},
     };
     for (const auto& [name, test] : tests)
     {

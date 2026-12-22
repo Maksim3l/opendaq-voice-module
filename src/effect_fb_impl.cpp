@@ -13,12 +13,28 @@
 
 BEGIN_NAMESPACE_VOICE_FB_MODULE
 
+const float* AudioSamples::read(const DataPacketPtr& packet)
+{
+    const auto type = packet.getDataDescriptor().getSampleType();
+    const void* data = packet.getData();
+    if (type == SampleType::Float32)
+        return static_cast<const float*>(data);
+
+    converted.resize(packet.getSampleCount());
+    for (size_t i = 0; i < converted.size(); ++i)
+        converted[i] = type == SampleType::Int16 ? static_cast<const int16_t*>(data)[i] / 32768.0f
+                                                 : static_cast<float>(static_cast<const int32_t*>(data)[i] / 2147483648.0);
+    return converted.data();
+}
+
 unsigned readAudioSampleRate(const DataDescriptorPtr& value, const DataDescriptorPtr& domain)
 {
     if (!value.assigned() || value == NullDataDescriptor())
-        throw std::runtime_error("The connected signal has no data descriptor");
-    if (value.getSampleType() != SampleType::Float32 || value.getDimensions().getCount() > 0 || value.getRule().getType() != DataRuleType::Explicit)
-        throw std::runtime_error("Needs a signal of single Float32 samples");
+        throw NoSignalYet();
+    const auto type = value.getSampleType();
+    const bool isKnown = type == SampleType::Float32 || type == SampleType::Int16 || type == SampleType::Int32;
+    if (!isKnown || value.getDimensions().getCount() > 0 || value.getRule().getType() != DataRuleType::Explicit)
+        throw std::runtime_error("Needs a signal of single Float32, Int16 or Int32 samples");
     if (!domain.assigned() || domain == NullDataDescriptor())
         throw std::runtime_error("The connected signal has no time signal");
     if (domain.getRule().getType() != DataRuleType::Linear)
@@ -122,7 +138,7 @@ void EffectFbImpl::processEvent(const EventPacketPtr& packet)
     {
         sampleRate = 0;
         outputSignal.setDescriptor(nullptr);
-        setComponentStatusWithMessage(ComponentStatus::Error, e.what());
+        setComponentStatusWithMessage(dynamic_cast<const NoSignalYet*>(&e) ? ComponentStatus::Warning : ComponentStatus::Error, e.what());
     }
 }
 
@@ -133,7 +149,7 @@ void EffectFbImpl::processData(const DataPacketPtr& packet)
         return;
     const auto domainPacket = packet.getDomainPacket();
     const auto outputPacket = DataPacketWithDomain(domainPacket, outputDescriptor, count);
-    const auto* input = static_cast<const float*>(packet.getData());
+    const auto* input = samples.read(packet);
     auto* output = static_cast<float*>(outputPacket.getRawData());
 
     const float move = 1.0f - std::exp(-static_cast<float>(count) / (0.015f * sampleRate));

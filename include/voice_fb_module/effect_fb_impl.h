@@ -1,4 +1,5 @@
 #pragma once
+#include <voice_fb_module/audio_signal.h>
 #include <voice_fb_module/common.h>
 #include <voice_fb_module/effects.h>
 #include <opendaq/data_packet_ptr.h>
@@ -31,6 +32,7 @@ private:
     InputPortPtr inputPort;
     SignalConfigPtr outputSignal;
     SignalConfigPtr outputDomainSignal;
+    AudioSamples samples;
     DataDescriptorPtr valueDescriptor;
     DataDescriptorPtr domainDescriptor;
     DataDescriptorPtr outputDescriptor;

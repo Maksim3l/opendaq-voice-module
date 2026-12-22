@@ -142,7 +142,7 @@ void SpeakerOutputFbImpl::onPacketReceived(const InputPortPtr& /*port*/)
         else if (packet.getType() == PacketType::Data && buffer)
         {
             const auto data = packet.asPtr<IDataPacket>(true);
-            buffer->write(static_cast<const float*>(data.getData()), data.getSampleCount(), now());
+            buffer->write(samples.read(data), data.getSampleCount(), now());
         }
     }
 }
@@ -203,7 +203,7 @@ void SpeakerOutputFbImpl::restart()
     {
         stream.close();
         buffer.reset();
-        setComponentStatusWithMessage(ComponentStatus::Error, e.what());
+        setComponentStatusWithMessage(dynamic_cast<const NoSignalYet*>(&e) ? ComponentStatus::Warning : ComponentStatus::Error, e.what());
     }
 }
 

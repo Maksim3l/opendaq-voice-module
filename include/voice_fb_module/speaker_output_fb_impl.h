@@ -1,4 +1,5 @@
 #pragma once
+#include <voice_fb_module/audio_signal.h>
 #include <voice_fb_module/common.h>
 #include <voice_fb_module/audio_io.h>
 #include <voice_fb_module/playback_buffer.h>
@@ -41,6 +42,7 @@ private:
     AudioStream stream;
 
     InputPortPtr inputPort;
+    AudioSamples samples;
     DataDescriptorPtr valueDescriptor;
     DataDescriptorPtr domainDescriptor;
     unsigned sampleRate = 0;

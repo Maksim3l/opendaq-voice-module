@@ -1,4 +1,5 @@
 #pragma once
+#include <voice_fb_module/audio_signal.h>
 #include <voice_fb_module/common.h>
 #include <opendaq/data_packet_ptr.h>
 #include <opendaq/event_packet_ptr.h>
@@ -39,6 +40,7 @@ private:
     InputPortPtr inputPort;
     SignalConfigPtr outputSignal;
     SignalConfigPtr outputDomainSignal;
+    AudioSamples samples;
     DataDescriptorPtr valueDescriptor;
     DataDescriptorPtr domainDescriptor;
     DataDescriptorPtr outputDescriptor;
@@ -55,6 +57,7 @@ private:
     bool speaking = false;
     std::string voiceFile;
     std::string inputProblem;
+    ComponentStatus inputStatus = ComponentStatus::Ok;
     ComponentStatus voiceStatus = ComponentStatus::Warning;
     std::string voiceMessage = "Choose a recording of the voice to speak with";
     unsigned sampleRate = 0;

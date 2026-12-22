@@ -120,7 +120,7 @@ void AiVoiceFbImpl::stop()
 void AiVoiceFbImpl::showStatus()
 {
     std::unique_lock lock(mutex);
-    const auto status = inputProblem.empty() ? voiceStatus : ComponentStatus::Error;
+    const auto status = inputProblem.empty() ? voiceStatus : inputStatus;
     const auto message = inputProblem.empty() ? voiceMessage : inputProblem;
     lock.unlock();
     setComponentStatusWithMessage(status, message);
@@ -155,6 +155,7 @@ void AiVoiceFbImpl::processEvent(const EventPacketPtr& packet)
 
     unsigned rate = 0;
     std::string problem;
+    auto problemStatus = ComponentStatus::Error;
     try
     {
         rate = readAudioSampleRate(valueDescriptor, domainDescriptor);
@@ -168,12 +169,15 @@ void AiVoiceFbImpl::processEvent(const EventPacketPtr& packet)
         outputSignal.setDescriptor(nullptr);
         rate = 0;
         problem = e.what();
+        if (dynamic_cast<const NoSignalYet*>(&e))
+            problemStatus = ComponentStatus::Warning;
     }
 
     {
         std::scoped_lock lock(mutex);
         sampleRate = rate;
         inputProblem = problem;
+        inputStatus = problemStatus;
         restart = true;
         speaking = false;
         wake.notify_one();
@@ -188,7 +192,7 @@ void AiVoiceFbImpl::processData(const DataPacketPtr& packet)
         return;
     const auto domainPacket = packet.getDomainPacket();
     const auto outputPacket = DataPacketWithDomain(domainPacket, outputDescriptor, count);
-    const auto* input = static_cast<const float*>(packet.getData());
+    const auto* input = samples.read(packet);
     auto* output = static_cast<float*>(outputPacket.getRawData());
 
     bool useVoice = false;
