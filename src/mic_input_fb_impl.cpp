@@ -6,7 +6,10 @@
 #include <opendaq/packet_factory.h>
 #include <opendaq/range_factory.h>
 #include <coreobjects/unit_factory.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 BEGIN_NAMESPACE_VOICE_FB_MODULE
@@ -104,13 +107,32 @@ void MicInputFbImpl::restart()
     }
 }
 
+// A buzzing voice with pauses over a little noise, to see a chain work without a microphone.
+void MicInputFbImpl::writeTestSound(float* samples, size_t count)
+{
+    for (size_t i = 0; i < count; ++i, ++testPosition)
+    {
+        const double t = static_cast<double>(testPosition) / 48000.0;
+        const double word = std::clamp(std::sin(2.0 * 3.14159265358979 * 1.1 * t) * 4.0, 0.0, 1.0);
+        double voice = 0.0;
+        for (int h = 1; h <= 12; ++h)
+            voice += std::sin(2.0 * 3.14159265358979 * 140.0 * h * t) * std::exp(-std::pow((140.0 * h - 600.0) / 450.0, 2.0));
+        testNoise = testNoise * 1664525u + 1013904223u;
+        samples[i] = static_cast<float>(word * voice * 0.09 + 0.004 * static_cast<int32_t>(testNoise) / 2147483648.0);
+    }
+}
+
 void MicInputFbImpl::onSamples(const float* samples, size_t count)
 {
     try
     {
         const auto timePacket = DataPacket(timeDescriptor, count, nextTick);
         const auto audioPacket = DataPacketWithDomain(timePacket, audioDescriptor, count);
-        std::memcpy(audioPacket.getRawData(), samples, count * sizeof(float));
+        static const bool testSound = std::getenv("VOICE_FB_TEST_SOUND") != nullptr;
+        if (testSound)
+            writeTestSound(static_cast<float*>(audioPacket.getRawData()), count);
+        else
+            std::memcpy(audioPacket.getRawData(), samples, count * sizeof(float));
         nextTick += static_cast<Int>(count);
 
         audioSignal.sendPacket(audioPacket);

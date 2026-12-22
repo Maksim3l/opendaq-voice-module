@@ -23,6 +23,7 @@ private:
     // Runs on the audio thread. Must not take this block's lock: closing the stream
     // waits for the callback while that lock is held.
     void onSamples(const float* samples, size_t count);
+    void writeTestSound(float* samples, size_t count);
 
     std::shared_ptr<AudioContext> audioContext;
     std::vector<AudioDeviceEntry> devices;
@@ -33,6 +34,8 @@ private:
     DataDescriptorPtr audioDescriptor;
     DataDescriptorPtr timeDescriptor;
     Int nextTick = 0;
+    uint64_t testPosition = 0;
+    uint32_t testNoise = 1;
 };
 
 END_NAMESPACE_VOICE_FB_MODULE
