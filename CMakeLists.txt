@@ -24,7 +24,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(DAQMODULES_AUDIO_DEVICE_MODULE ON CACHE BOOL "") # brings miniaudio, the tests record with its WAV writer
   FetchContent_MakeAvailable(openDAQ)
 endif()
-opendaq_set_cmake_folder_context(TARGET_FOLDER_NAME)
+set(TARGET_FOLDER_NAME voice_fb_module) # names the generated headers, whatever this folder is called
 
 add_subdirectory(src)
 
