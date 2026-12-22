@@ -19,9 +19,10 @@ public:
     ~HumanVoice() override;
 
     size_t chunk() const override { return 1920; }
-    double delay() const override { return 0.8; }
+    double delay() const override { return 0.92; }
     void learn(const std::vector<float>& recording) override;
     void reset() override;
+    void ignoreNoise(bool ignore) override;
     void process(const float* samples, const Sink& sink) override;
 
 private:

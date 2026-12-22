@@ -46,7 +46,8 @@ private:
     DataDescriptorPtr outputDescriptor;
     std::atomic<bool> bypass{false};
     std::atomic<int64_t> lateCount{0};
-    std::atomic<double> delay{0.8}; // seconds
+    std::atomic<bool> ignoreNoise{true};
+    std::atomic<double> delay{0.92}; // seconds
     float wet = 0.0f;
     bool wasLate = false;
 

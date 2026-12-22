@@ -22,6 +22,8 @@ public:
     virtual void learn(const std::vector<float>& recording) = 0;
     // Forgets what was said, keeps the voice. No sound of before arrives after this returns.
     virtual void reset() = 0;
+    // Stay silent for anything that is not speech, such as a keyboard. Models that cannot tell ignore it.
+    virtual void ignoreNoise(bool /*ignore*/) {}
     // Hands what is ready to the sink. Over time as much comes out as goes in.
     virtual void process(const float* samples, const Sink& sink) = 0;
 };

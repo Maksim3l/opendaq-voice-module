@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <voice_fb_module/effects.h>
+#include <voice_fb_module/speech_finder.h>
 #include <voice_fb_module/playback_buffer.h>
 #include <opendaq/opendaq.h>
 #include <algorithm>
@@ -478,6 +479,50 @@ static void testBackground()
     CHECK(loudness(behind) < 0.6 * loudness(many));
 }
 
+static void testKeyboard()
+{
+    // Key presses: a click, then a body that rings for a moment, about eight a second
+    std::vector<float> keys(10 * 16000), voice(10 * 16000);
+    uint32_t state = 7;
+    const auto random = [&] { state = state * 1664525u + 1013904223u; return static_cast<float>(state >> 8) / 16777216.0f; };
+    for (size_t at = 800; at + 3200 < keys.size(); at += 1000 + static_cast<size_t>(2000 * random()))
+    {
+        const float body = 150.0f + 500.0f * random(), size = 0.05f + 0.15f * random();
+        for (size_t i = 0; i < 1600; ++i)
+        {
+            const float t = i / 16000.0f;
+            keys[at + i] += size * ((random() * 2.0f - 1.0f) * std::exp(-t / 0.004f) + 0.7f * std::sin(6.2831853f * body * t) * std::exp(-t / 0.015f));
+        }
+    }
+    // Words of 0.4 s with 1.1 s between them
+    const auto speaking = [](size_t i) { return i % 24000 >= 8000 && i % 24000 < 14400; };
+    for (size_t i = 0; i < voice.size(); ++i)
+        voice[i] = speaking(i) ? 0.15f * static_cast<float>(voiceTone(i / 16000.0)) : 0.0f;
+
+    SpeechFinder finder;
+    const auto share = [&](const std::vector<float>& sound, bool during)
+    {
+        std::vector<char> found(sound.size());
+        for (const auto& [start, end] : finder.find(sound.data(), sound.size(), 0.1f))
+            std::fill(found.begin() + start, found.begin() + end, 1);
+        size_t all = 0, hits = 0;
+        for (size_t i = 0; i < sound.size(); ++i)
+            if (speaking(i) == during)
+            {
+                ++all;
+                hits += found[i];
+            }
+        return static_cast<double>(hits) / all;
+    };
+    auto both = voice;
+    for (size_t i = 0; i < both.size(); ++i)
+        both[i] += keys[i];
+    std::printf("  taken for speech: %.0f%% of typing, %.0f%% of words, %.0f%% of words while typing\n", 100 * share(keys, false), 100 * share(voice, true), 100 * share(both, true));
+    CHECK(share(keys, false) < 0.02 && share(keys, true) < 0.02);
+    CHECK(share(voice, true) > 0.99);
+    CHECK(share(both, true) > 0.95);
+}
+
 static void testLift()
 {
     const auto held = make(1.5, voiceTone);
@@ -894,6 +939,7 @@ int main(int argc, char** argv)
         {"robot", testRobot},
         {"hall", testHall},
         {"background", testBackground},
+        {"keyboard", testKeyboard},
     };
     for (const auto& [name, test] : tests)
     {

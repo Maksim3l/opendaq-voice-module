@@ -10,6 +10,7 @@ add_library(voice_fb_module SHARED
   audio_file.cpp
   voice_model.cpp
   human_voice.cpp
+  speech_finder.cpp
   onnx_runtime.cpp
   file_input_fb_impl.cpp
   mic_input_fb_impl.cpp

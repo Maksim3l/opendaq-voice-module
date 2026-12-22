@@ -1,4 +1,5 @@
 #include <voice_fb_module/human_voice.h>
+#include <voice_fb_module/speech_finder.h>
 #include "onnx_runtime.h"
 #include <algorithm>
 #include <array>
@@ -19,6 +20,8 @@ BEGIN_NAMESPACE_VOICE_FB_MODULE
 static constexpr double Pi = 3.14159265358979323846;
 // One window of sound: what was before, the part that is spoken, the overlap with the next part, and a look ahead
 static constexpr int Window = 7680, Before = 1920, Part = 3840, Overlap = 320;
+// Around the window, to see whether a sound at its edges belongs to speech
+static constexpr int Past = 3200, Future = 1920;
 static constexpr int RecordingLength = 8 * 16000;
 static constexpr int LevelLength = 4 * 16000;
 static constexpr float Silence = 1e-4f;
@@ -150,7 +153,9 @@ struct HumanVoice::Impl
     Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     std::vector<float> speaker, timbre;
     std::vector<float> samples;
-    std::deque<float> levels;
+    std::deque<float> levels; // what was said lately, without the noise between
+    SpeechFinder finder;
+    bool ignoreNoise = true;
     std::array<double, 4> highPass{};
 
     // The second half of the work runs beside the first half of the next window
@@ -320,14 +325,39 @@ struct HumanVoice::Impl
             value = std::max(value, loudest - 80.0f);
     }
 
+    // The next window, with everything but speech taken out
+    std::vector<float> nextWindow()
+    {
+        std::vector<float> window(samples.begin() + Past, samples.begin() + Past + Window);
+        if (!ignoreNoise)
+            return window;
+        constexpr float Fade = 160.0f;
+        std::vector<float> open(Window, 0.0f);
+        for (const auto& [start, end] : finder.find(samples.data(), Past + Window + Future, speechLevel({levels.begin(), levels.end()})))
+            for (size_t i = std::max<size_t>(start, Past); i < std::min<size_t>(end, Past + Window); ++i)
+            {
+                const float in = start == 0 ? 1.0f : static_cast<float>(i - start) / Fade;
+                const float out = static_cast<float>(end - i) / Fade;
+                open[i - Past] = std::max(open[i - Past], std::min({1.0f, in, out}));
+            }
+        for (int i = 0; i < Window; ++i)
+            window[i] *= open[i];
+        return window;
+    }
+
     // First half: what is being said, and how
     Work listen(std::vector<float> window)
     {
         Work work;
         const float peak = peakOf(window);
-        const float gain = gainFor(speechLevel({levels.begin(), levels.end()}), peak);
         if (peak < Silence)
             return work;
+        std::vector<float> lately(levels.begin(), levels.end());
+        lately.insert(lately.end(), window.begin(), window.end());
+        const float gain = gainFor(speechLevel(std::move(lately)), peak);
+        levels.insert(levels.end(), window.begin() + Before, window.begin() + Before + Part);
+        while (levels.size() > LevelLength)
+            levels.pop_front();
         for (float& sample : window)
             sample *= gain;
 
@@ -443,7 +473,7 @@ struct HumanVoice::Impl
         problem = nullptr;
         tail.clear();
         loudness = 0.0f;
-        samples.assign(Before, 0.0f);
+        samples.assign(Past + Before, 0.0f);
         levels.clear();
         highPass = {};
     }
@@ -451,15 +481,10 @@ struct HumanVoice::Impl
     void process(const float* input, size_t count, const Sink& sink)
     {
         for (size_t i = 0; i < count; ++i)
-        {
             samples.push_back(filter(input[i], highPass));
-            levels.push_back(samples.back());
-        }
-        while (levels.size() > LevelLength)
-            levels.pop_front();
-        while (samples.size() >= Window)
+        while (samples.size() >= Past + Window + Future)
         {
-            Work work = listen({samples.begin(), samples.begin() + Window});
+            Work work = listen(nextWindow());
             samples.erase(samples.begin(), samples.begin() + Part);
             work.sink = sink;
             std::unique_lock lock(mutex);
@@ -491,6 +516,11 @@ void HumanVoice::learn(const std::vector<float>& recording)
 {
     impl->reset();
     impl->learn(recording);
+}
+
+void HumanVoice::ignoreNoise(bool ignore)
+{
+    impl->ignoreNoise = ignore;
 }
 
 void HumanVoice::reset()

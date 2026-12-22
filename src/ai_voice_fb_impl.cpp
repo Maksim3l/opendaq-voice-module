@@ -90,6 +90,8 @@ AiVoiceFbImpl::AiVoiceFbImpl(const ContextPtr& ctx, const ComponentPtr& parent, 
         voiceChanged = true;
         wake.notify_one();
     };
+    objPtr.addProperty(BoolPropertyBuilder("IgnoreNoise", True).setDescription("Stay silent for a keyboard and other sounds that are not speech. Switch it off to whisper. Only the Human model does this").build());
+    objPtr.getOnPropertyValueWrite("IgnoreNoise") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args) { ignoreNoise = static_cast<bool>(args.getValue()); };
     objPtr.addProperty(FloatPropertyBuilder("Delay", delay * 1000.0).setReadOnly(True).setUnit(Unit("ms")).build());
     objPtr.getOnPropertyValueRead("Delay") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args) { args.setValue(delay * 1000.0); };
     objPtr.addProperty(IntPropertyBuilder("LateCount", 0).setReadOnly(True).build());
@@ -383,6 +385,7 @@ void AiVoiceFbImpl::run()
             lock.unlock();
 
             down.process(input.data(), input.size(), waiting);
+            model->ignoreNoise(ignoreNoise);
             size_t used = 0;
             for (; waiting.size() - used >= model->chunk(); used += model->chunk())
                 model->process(waiting.data() + used, sink);

@@ -5,7 +5,7 @@ add_subdirectory(src)
 
 option(VOICE_FB_MODULE_TESTS "Build the voice module's tests and the delay measuring tool" ON)
 if (VOICE_FB_MODULE_TESTS)
-  add_executable(test_voice_fb_module tests/test_voice_fb_module.cpp src/playback_buffer.cpp src/grain_shifter.cpp src/effects.cpp)
+  add_executable(test_voice_fb_module tests/test_voice_fb_module.cpp src/playback_buffer.cpp src/grain_shifter.cpp src/effects.cpp src/speech_finder.cpp)
   target_include_directories(test_voice_fb_module PRIVATE include)
   target_link_libraries(test_voice_fb_module PRIVATE daq::opendaq)
   add_dependencies(test_voice_fb_module voice_fb_module)
