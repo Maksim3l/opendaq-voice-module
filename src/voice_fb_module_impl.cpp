@@ -1,5 +1,6 @@
 #include <voice_fb_module/voice_fb_module_impl.h>
 #include <voice_fb_module/effect_fb_impl.h>
+#include <voice_fb_module/file_input_fb_impl.h>
 #include <voice_fb_module/mic_input_fb_impl.h>
 #include <voice_fb_module/speaker_output_fb_impl.h>
 #include <voice_fb_module/version.h>
@@ -20,7 +21,7 @@ VoiceFbModule::VoiceFbModule(ContextPtr ctx)
 DictPtr<IString, IFunctionBlockType> VoiceFbModule::onGetAvailableFunctionBlockTypes()
 {
     auto types = Dict<IString, IFunctionBlockType>();
-    for (const auto& type : {MicInputFbImpl::CreateType(), SpeakerOutputFbImpl::CreateType()})
+    for (const auto& type : {MicInputFbImpl::CreateType(), FileInputFbImpl::CreateType(), SpeakerOutputFbImpl::CreateType()})
         types.set(type.getId(), type);
     for (const auto& definition : effectDefinitions())
         types.set(definition.id, EffectFbImpl::CreateType(definition));
@@ -34,6 +35,8 @@ FunctionBlockPtr VoiceFbModule::onCreateFunctionBlock(const StringPtr& id,
 {
     if (id == MicInputFbImpl::CreateType().getId())
         return createWithImplementation<IFunctionBlock, MicInputFbImpl>(audioContext, context, parent, localId);
+    if (id == FileInputFbImpl::CreateType().getId())
+        return createWithImplementation<IFunctionBlock, FileInputFbImpl>(context, parent, localId);
     if (id == SpeakerOutputFbImpl::CreateType().getId())
         return createWithImplementation<IFunctionBlock, SpeakerOutputFbImpl>(audioContext, context, parent, localId);
 

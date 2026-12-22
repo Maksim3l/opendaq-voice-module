@@ -1,5 +1,7 @@
 // Plain executable: prints every failed check and returns 1 if there was one.
 // Arguments name the tests to run, so they can run side by side. Without arguments all run.
+#include <filesystem>
+#include <fstream>
 #include <voice_fb_module/effects.h>
 #include <voice_fb_module/playback_buffer.h>
 #include <opendaq/opendaq.h>
@@ -475,6 +477,78 @@ static void testChainInOpenDaq()
     instance.removeFunctionBlock(speaker);
 }
 
+// 1 s of 1 kHz in the left channel of a 44100 Hz stereo file, so half as loud in mono
+static std::string writeWav(const std::string& name)
+{
+    const auto path = (std::filesystem::temp_directory_path() / std::filesystem::u8path(name)).u8string();
+    std::ofstream file(std::filesystem::u8path(path), std::ios::binary);
+    const auto put = [&](auto value) { file.write(reinterpret_cast<const char*>(&value), sizeof(value)); };
+    const uint32_t frames = 44100;
+    file << "RIFF"; put(uint32_t(36 + frames * 4)); file << "WAVEfmt "; put(uint32_t(16)); put(uint16_t(1)); put(uint16_t(2));
+    put(uint32_t(44100)); put(uint32_t(44100 * 4)); put(uint16_t(4)); put(uint16_t(16)); file << "data"; put(uint32_t(frames * 4));
+    for (uint32_t i = 0; i < frames; ++i)
+    {
+        put(int16_t(16000.0 * std::sin(2.0 * Pi * 1000.0 * i / 44100.0)));
+        put(int16_t(0));
+    }
+    return std::string(path.begin(), path.end());
+}
+
+static void testFileInput()
+{
+    using namespace daq;
+    using namespace std::chrono_literals;
+    const std::string path = writeWav("voice fb \xC4\x8D test.wav");
+    const auto instance = Instance();
+    const auto file = instance.addFunctionBlock("VoiceFileInput");
+    const auto status = [&] { return file.getStatusContainer().getStatus("ComponentStatus").getValue().toStdString(); };
+    const auto reader = StreamReaderBuilder().setSignal(file.getSignals()[0]).setValueReadType(SampleType::Float32).setDomainReadType(SampleType::Int64).setSkipEvents(true).build();
+    const auto collect = [&](std::chrono::milliseconds time)
+    {
+        std::vector<float> all, block(4800);
+        for (const auto end = std::chrono::steady_clock::now() + time; std::chrono::steady_clock::now() < end; std::this_thread::sleep_for(5ms))
+        {
+            SizeT count = block.size();
+            reader.read(block.data(), &count);
+            all.insert(all.end(), block.begin(), block.begin() + count);
+        }
+        return all;
+    };
+    CHECK(status() == "Warning");
+
+    // Loops, at the speed and pitch of the file
+    file.setPropertyValue("File", "\"" + path + "\"");
+    CHECK(status() == "Ok");
+    CHECK(std::fabs(static_cast<double>(file.getPropertyValue("Length")) - 1.0) < 0.01);
+    collect(50ms);
+    const auto sound = collect(2500ms);
+    std::printf("  %zu samples in 2.5 s, 1 kHz %.4f, all %.4f\n", sound.size(), level(sound, 1000.0), loudness(sound));
+    CHECK(std::fabs(sound.size() / 120000.0 - 1.0) < 0.02);
+    CHECK(std::fabs(loudness(sound) / (16000.0 / 32768.0 / 2.0 / std::sqrt(2.0)) - 1.0) < 0.03);
+    CHECK(level(sound, 1000.0) > 20.0 * level(sound, 1500.0));
+
+    file.setPropertyValue("Play", false);
+    collect(50ms);
+    const auto paused = collect(200ms);
+    CHECK(paused.size() > 7000 && loudness(paused) == 0.0);
+
+    // Without Loop it stops at the end, and switching Play off and on starts it over
+    file.setPropertyValue("Loop", false);
+    file.setPropertyValue("Play", true);
+    collect(1200ms);
+    CHECK(loudness(collect(100ms)) == 0.0);
+    file.setPropertyValue("Play", false);
+    file.setPropertyValue("Play", true);
+    collect(20ms);
+    CHECK(loudness(collect(100ms)) > 0.1);
+
+    file.setPropertyValue("File", "missing.wav");
+    CHECK(status() == "Error");
+    std::printf("  refused: %s\n", file.getStatusContainer().getStatusMessage("ComponentStatus").toStdString().c_str());
+    instance.removeFunctionBlock(file);
+    std::filesystem::remove(std::filesystem::u8path(path));
+}
+
 int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -490,6 +564,7 @@ int main(int argc, char** argv)
         {"silence", testSilenceStaysSilent}, {"pitch", testPitch},
         {"formant", testFormant},              {"gate", testGate},
         {"radio", testRadio},                  {"blocks", testEffectBlocks},
+        {"file", testFileInput},
     };
     for (const auto& [name, test] : tests)
     {
