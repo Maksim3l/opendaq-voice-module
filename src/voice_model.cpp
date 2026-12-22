@@ -64,7 +64,7 @@ struct VoiceModel::Impl
     {
         const auto path = folder() / name;
         if (!std::filesystem::exists(path))
-            throw std::runtime_error("The voice model is not downloaded, " + path.u8string() + " is missing");
+            throw std::runtime_error("The AI model is not downloaded yet. Run \"Download AI voices\" next to the app, or download_models.ps1 of the voice module with -Quick");
         Ort::SessionOptions options;
         options.SetIntraOpNumThreads(threads);
         options.SetInterOpNumThreads(1);

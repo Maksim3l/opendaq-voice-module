@@ -79,7 +79,7 @@ static std::vector<float> readNumbers(const std::filesystem::path& path, size_t 
     std::ifstream file(path, std::ios::binary);
     file.read(reinterpret_cast<char*>(numbers.data()), static_cast<std::streamsize>(count * sizeof(float)));
     if (!file)
-        throw std::runtime_error("The human voice model is not complete, " + path.u8string() + " is missing");
+        throw std::runtime_error("The AI model is not downloaded yet. Run \"Download AI voices\" next to the app, or download_models.ps1 of the voice module");
     return numbers;
 }
 
@@ -108,7 +108,7 @@ struct HumanModel
             {
                 const auto path = HumanVoice::folder() / name;
                 if (!std::filesystem::exists(path))
-                    throw std::runtime_error("The human voice model is not downloaded, " + path.u8string() + " is missing");
+                    throw std::runtime_error("The AI model is not downloaded yet. Run \"Download AI voices\" next to the app, or download_models.ps1 of the voice module");
                 Ort::SessionOptions options;
                 options.SetIntraOpNumThreads(threads);
                 options.SetInterOpNumThreads(1);
