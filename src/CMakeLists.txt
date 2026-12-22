@@ -27,6 +27,8 @@ if (MSVC)
   target_compile_options(voice_fb_module PRIVATE /bigobj)
 endif()
 
+add_custom_target(voice_sounds ALL COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/../sounds $<TARGET_FILE_DIR:voice_fb_module>/voice_sounds)
+
 # Runs the model of the AI Voice block. Loaded when that block is first used, so nothing links to it.
 if (WIN32)
   include(FetchContent)

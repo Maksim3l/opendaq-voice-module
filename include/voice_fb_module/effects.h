@@ -26,6 +26,9 @@ public:
     virtual void prepare(double sampleRate) = 0;
     /// values holds one smoothed value per parameter, in the order of EffectDefinition::parameters.
     virtual void process(const float* input, float* output, size_t count, const std::vector<float>& values) = 0;
+    /// The recording an effect with a sound file plays, mono at SoundRate. Not called while it processes.
+    virtual void useSound(std::shared_ptr<const std::vector<float>> /*sound*/) {}
+    static constexpr unsigned SoundRate = 24000;
 };
 
 struct EffectDefinition
@@ -36,6 +39,8 @@ struct EffectDefinition
     std::vector<EffectParameter> parameters;
     bool hasMix;
     std::unique_ptr<Effect> (*create)();
+    /// The file in the voice_sounds folder beside this module that the block starts with. Null for effects without one.
+    const char* sound = nullptr;
 };
 
 const std::vector<EffectDefinition>& effectDefinitions();

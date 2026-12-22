@@ -7,6 +7,8 @@
 #include <opendaq/function_block_impl.h>
 #include <opendaq/signal_config_ptr.h>
 #include <atomic>
+#include <mutex>
+#include <string>
 
 BEGIN_NAMESPACE_VOICE_FB_MODULE
 
@@ -23,6 +25,7 @@ protected:
 
 private:
     void addParameter(size_t index, const EffectParameter& parameter);
+    void loadSound(std::string path);
     void processEvent(const EventPacketPtr& packet);
     void processData(const DataPacketPtr& packet);
 
@@ -44,6 +47,10 @@ private:
     std::atomic<bool> bypass{false};
     std::vector<float> values;
     float wet = 1.0f;
+
+    std::mutex soundMutex; // guards the two below
+    std::shared_ptr<const std::vector<float>> newSound;
+    std::string soundProblem;
 };
 
 END_NAMESPACE_VOICE_FB_MODULE

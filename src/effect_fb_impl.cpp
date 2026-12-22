@@ -1,5 +1,7 @@
 #include <voice_fb_module/effect_fb_impl.h>
+#include <voice_fb_module/audio_file.h>
 #include <voice_fb_module/audio_signal.h>
+#include "onnx_runtime.h"
 #include <opendaq/custom_log.h>
 #include <opendaq/data_descriptor_factory.h>
 #include <opendaq/event_packet_ids.h>
@@ -8,6 +10,7 @@
 #include <opendaq/packet_factory.h>
 #include <opendaq/range_factory.h>
 #include <coreobjects/unit_factory.h>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -65,6 +68,12 @@ EffectFbImpl::EffectFbImpl(const EffectDefinition& definition, const ContextPtr&
     { bypass = static_cast<bool>(args.getValue()); };
     for (size_t i = 0; i < definition.parameters.size(); ++i)
         addParameter(i, definition.parameters[i]);
+    if (definition.sound)
+    {
+        objPtr.addProperty(StringPropertyBuilder("SoundFile", "").setDescription("Another recording to play. Empty plays the built-in one").build());
+        objPtr.getOnPropertyValueWrite("SoundFile") += [this](PropertyObjectPtr&, PropertyValueEventArgsPtr& args) { loadSound(args.getValue()); };
+        loadSound("");
+    }
     if (definition.hasMix)
     {
         objPtr.addProperty(FloatPropertyBuilder("Mix", 1.0).setMinValue(0.0).setMaxValue(1.0).build());
@@ -94,6 +103,33 @@ void EffectFbImpl::addParameter(size_t index, const EffectParameter& parameter)
     objPtr.addProperty(builder.build());
     objPtr.getOnPropertyValueWrite(parameter.name) += [this, index](PropertyObjectPtr&, PropertyValueEventArgsPtr& args)
     { targets[index] = static_cast<float>(static_cast<double>(args.getValue())); };
+}
+
+void EffectFbImpl::loadSound(std::string path)
+{
+    path.erase(std::remove(path.begin(), path.end(), '"'), path.end());
+    if (path.empty())
+        path = (moduleFolder() / "voice_sounds" / definition.sound).u8string();
+    std::string problem;
+    auto sound = std::make_shared<std::vector<float>>();
+    try
+    {
+        *sound = readAudioFile(path, Effect::SoundRate);
+    }
+    catch (const std::exception& e)
+    {
+        sound->clear();
+        problem = e.what();
+    }
+    {
+        std::scoped_lock lock(soundMutex);
+        newSound = std::move(sound);
+        soundProblem = problem;
+    }
+    if (problem.empty())
+        setComponentStatus(ComponentStatus::Ok);
+    else
+        setComponentStatusWithMessage(ComponentStatus::Error, problem);
 }
 
 void EffectFbImpl::onPacketReceived(const InputPortPtr& /*port*/)
@@ -132,7 +168,13 @@ void EffectFbImpl::processEvent(const EventPacketPtr& packet)
         outputDescriptor = DataDescriptorBuilder().setSampleType(SampleType::Float32).setValueRange(Range(-1.0, 1.0)).build();
         outputDomainSignal.setDescriptor(domainDescriptor);
         outputSignal.setDescriptor(outputDescriptor);
-        setComponentStatus(ComponentStatus::Ok);
+        std::unique_lock lock(soundMutex);
+        const std::string problem = soundProblem;
+        lock.unlock();
+        if (problem.empty())
+            setComponentStatus(ComponentStatus::Ok);
+        else
+            setComponentStatusWithMessage(ComponentStatus::Error, problem);
     }
     catch (const std::exception& e)
     {
@@ -159,6 +201,12 @@ void EffectFbImpl::processData(const DataPacketPtr& packet)
         values[i] = std::fabs(target - values[i]) < 1e-4f * (1.0f + std::fabs(target)) ? target : values[i] + (target - values[i]) * move;
     }
 
+    if (definition.sound)
+    {
+        std::scoped_lock lock(soundMutex);
+        if (newSound)
+            effect->useSound(std::exchange(newSound, nullptr));
+    }
     // The effect also runs while bypassed, so switching back does not start from silence.
     effect->process(input, output, count, values);
 

@@ -435,6 +435,49 @@ static void testHall()
     CHECK(lasts[1] > 0.005 && lasts[1] > 3.0 * lasts[0]);
 }
 
+static void testBackground()
+{
+    // Through the block, because that is what loads the recording
+    const auto play = [](double seconds, double people, bool speaking)
+    {
+        const auto instance = daq::Instance(".");
+        const auto time = daq::SignalWithDescriptor(instance.getContext(), daq::DataDescriptorBuilder().setSampleType(daq::SampleType::Int64)
+                                                    .setTickResolution(daq::Ratio(1, 48000)).setRule(daq::LinearDataRule(1, 0))
+                                                    .setUnit(daq::Unit("s", -1, "seconds", "time")).build(), nullptr, "time");
+        const auto source = daq::SignalWithDescriptor(instance.getContext(), daq::DataDescriptorBuilder().setSampleType(daq::SampleType::Float32).build(), nullptr, "source");
+        source.setDomainSignal(time);
+        const auto block = instance.addFunctionBlock("VoiceBackground");
+        CHECK(block.getStatusContainer().getStatus("ComponentStatus").getValue() != "Error");
+        block.setPropertyValue("People", people);
+        block.getInputPorts()[0].connect(source);
+        const auto reader = daq::PacketReader(block.getSignals()[0]);
+        std::vector<float> all;
+        for (size_t at = 0; at < static_cast<size_t>(seconds * 48000); at += 480)
+        {
+            const auto packet = daq::DataPacketWithDomain(daq::DataPacket(time.getDescriptor(), 480, static_cast<daq::Int>(at)), source.getDescriptor(), 480);
+            auto* samples = static_cast<float*>(packet.getRawData());
+            for (size_t i = 0; i < 480; ++i)
+                samples[i] = speaking ? 0.3f * static_cast<float>(voiceTone((at + i) / Rate)) : 0.0f;
+            source.sendPacket(packet);
+            for (const auto& received : reader.readAll())
+                if (received.getType() == daq::PacketType::Data)
+                {
+                    const auto data = received.asPtr<daq::IDataPacket>();
+                    const auto* values = static_cast<const float*>(data.getData());
+                    for (size_t i = 0; i < data.getSampleCount(); ++i)
+                        all.push_back(values[i] - (speaking ? samples[i] : 0.0f));
+                }
+        }
+        return all;
+    };
+    const auto few = play(6.0, 5.0, false), many = play(6.0, 60.0, false), behind = play(6.0, 60.0, true), looped = play(6.0, 0.0, false);
+    std::printf("  5 people %.3f, 60 people %.3f, behind a voice %.3f, as it is %.3f\n", loudness(few), loudness(many), loudness(behind), loudness(looped));
+    CHECK(loudness(few) > 0.015 && loudness(few) < 0.1);
+    CHECK(loudness(many) > 0.015 && loudness(many) < 0.1);
+    CHECK(loudness(looped) > 0.015 && loudness(looped) < 0.1);
+    CHECK(loudness(behind) < 0.6 * loudness(many));
+}
+
 static void testLift()
 {
     const auto held = make(1.5, voiceTone);
@@ -850,6 +893,7 @@ int main(int argc, char** argv)
         {"lift", testLift},
         {"robot", testRobot},
         {"hall", testHall},
+        {"background", testBackground},
     };
     for (const auto& [name, test] : tests)
     {

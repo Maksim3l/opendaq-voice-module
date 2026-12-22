@@ -361,6 +361,126 @@ struct Filter
     }
 };
 
+/// People behind the speaker. Everyone in the crowd says random pieces of the recording, so it never repeats.
+class Background final : public Effect
+{
+public:
+    void prepare(double rate) override
+    {
+        sampleRate = rate;
+        wall[0] = wall[1] = Filter{};
+        lastMuffled = -1.0f;
+        voice = place = 0.0;
+        for (Person& person : people)
+            person = Person{};
+    }
+    void useSound(std::shared_ptr<const std::vector<float>> sound) override
+    {
+        recording = std::move(sound);
+        place = 0.0;
+        for (Person& person : people)
+            person = Person{};
+        double sum = 0.0;
+        for (const float sample : *recording)
+            sum += sample * sample;
+        // Every recording starts equally loud
+        level = sum > 0.0 ? static_cast<float>(0.1 / std::sqrt(sum / static_cast<double>(recording->size()))) : 0.0f;
+    }
+    void process(const float* input, float* output, size_t count, const std::vector<float>& values) override
+    {
+        const int crowd = static_cast<int>(std::lround(values[1]));
+        if (values[2] != lastMuffled)
+        {
+            lastMuffled = values[2];
+            const double top = std::min(0.45 * sampleRate, 9000.0 * std::pow(0.07, lastMuffled));
+            wall[0].lowPass(top, 0.541, sampleRate);
+            wall[1].lowPass(top, 1.307, sampleRate);
+        }
+        const float loud = level * fromDb(values[0] + 20.0) * (crowd > 0 ? 1.0f / std::sqrt(static_cast<float>(crowd)) : 1.0f);
+        const float rise = smoothing(0.02, sampleRate), fall = smoothing(0.6, sampleRate);
+        const bool playing = recording && recording->size() > SoundRate / 2;
+        const double step = SoundRate / sampleRate;
+        for (size_t i = 0; i < count; ++i)
+        {
+            const float x = std::isfinite(input[i]) ? input[i] : 0.0f;
+            float sound = 0.0f;
+            if (playing && crowd == 0)
+                sound = loop(step);
+            else if (playing)
+                for (int k = 0; k < crowd; ++k)
+                    sound += speak(people[k], step);
+            sound = loud * wall[1].run(wall[0].run(sound));
+            // Make way for the speaker: half as loud, back again after a moment
+            const float size = std::fabs(x);
+            voice += (size - voice) * (size > voice ? rise : fall);
+            const float speaking = std::clamp(static_cast<float>(voice) / 0.05f, 0.0f, 1.0f);
+            output[i] = x + sound * (1.0f - 0.6f * values[3] * speaking);
+        }
+    }
+
+private:
+    static constexpr int Most = 60;
+    struct Person
+    {
+        double at = 0.0, speed = 1.0;
+        int length = 0, done = 0; // samples, silent while done is below 0
+        float loudness = 0.0f;
+    };
+
+    float random()
+    {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) / 16777216.0f;
+    }
+    float read(double position) const
+    {
+        const size_t size = recording->size(), first = static_cast<size_t>(position) % size;
+        const float part = static_cast<float>(position - std::floor(position));
+        return (*recording)[first] * (1.0f - part) + (*recording)[(first + 1) % size] * part;
+    }
+    float speak(Person& person, double step)
+    {
+        if (person.done >= person.length)
+        {
+            const bool isNew = person.length == 0;
+            person.length = static_cast<int>((1.0f + 4.0f * random()) * sampleRate);
+            // A pause between two sentences, but at the start everyone is already talking
+            person.done = isNew ? static_cast<int>(random() * 0.8f * person.length) : -static_cast<int>(random() * 1.5f * sampleRate);
+            person.at = random() * static_cast<double>(recording->size());
+            person.speed = 0.9 + 0.2 * random();
+            const float near = random();
+            person.loudness = 0.35f + 1.1f * near * near;
+        }
+        if (person.done++ < 0)
+            return 0.0f;
+        const float fade = static_cast<float>(0.15 * sampleRate);
+        const float edge = std::min({1.0f, person.done / fade, std::max(0, person.length - person.done) / fade});
+        person.at += step * person.speed;
+        return read(person.at) * person.loudness * edge;
+    }
+    // The recording as it is, with its end faded into its start
+    float loop(double step)
+    {
+        const double size = static_cast<double>(recording->size()), blend = std::min(size / 4.0, 1.0 * SoundRate);
+        place += step;
+        if (place >= size)
+            place -= size - blend;
+        const double left = size - place;
+        if (left >= blend)
+            return read(place);
+        const float part = static_cast<float>(left / blend);
+        return read(place) * std::sqrt(part) + read(blend - left) * std::sqrt(1.0f - part);
+    }
+
+    double sampleRate = 48000.0;
+    std::shared_ptr<const std::vector<float>> recording;
+    std::array<Person, Most> people;
+    Filter wall[2];
+    float level = 0.0f, lastMuffled = -1.0f;
+    double voice = 0.0, place = 0.0;
+    uint32_t seed = 1;
+};
+
 // Narrow band, heavy compression and valve-like distortion, with optional static.
 class OldRadio final : public Effect
 {
@@ -479,6 +599,11 @@ const std::vector<EffectDefinition>& effectDefinitions()
          {{"Pitch", "Hz", 110.0, 50.0, 300.0}, {"Metal", "", 0.5, 0.0, 1.0}}, true, &make<Robot>},
         {"VoiceHall", "Hall", "Adds the echo of a room, from a bathroom to a stadium",
          {{"Size", "", 0.6, 0.0, 1.0}, {"Softness", "", 0.4, 0.0, 1.0}, {"Echo", "", 0.35, 0.0, 1.0}}, false, &make<Hall>},
+        {"VoiceBackground", "Background", "Puts a crowd or another recording behind the voice",
+         {{"Loudness", "dB", -26.0, -60.0, 0.0},
+          // 0 plays the recording as it is, over and over
+          {"People", "", 30.0, 0.0, 60.0},
+          {"Muffled", "", 0.4, 0.0, 1.0}, {"MakeWay", "", 1.0, 0.0, 1.0, true}}, false, &make<Background>, "crowd.wav"},
         {"VoiceOldRadio", "Old Radio", "Sounds like an announcer on a 1950s radio",
          {{"LowCut", "Hz", 280.0, 50.0, 1000.0}, {"HighCut", "Hz", 3800.0, 1500.0, 8000.0}, {"Compression", "", 0.6, 0.0, 1.0},
           {"Drive", "", 0.15, 0.0, 1.0}, {"Static", "", 0.0, 0.0, 1.0},

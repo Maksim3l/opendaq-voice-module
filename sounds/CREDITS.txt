@@ -1,0 +1,4 @@
+crowd.wav is made of short parts of the Hi-Fi Multi-Speaker English TTS Dataset (ten readers)
+by Evelina Bakhturina, Vitaly Lavrukhin, Boris Ginsburg and Yang Zhang (NVIDIA),
+https://www.openslr.org/109, licensed CC BY 4.0, https://creativecommons.org/licenses/by/4.0.
+The parts were cut, converted to 16 kHz, made equally loud and put one after another.
