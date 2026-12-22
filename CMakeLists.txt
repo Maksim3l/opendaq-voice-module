@@ -1,5 +1,30 @@
+cmake_minimum_required(VERSION 3.24)
+project(VoiceFbModule VERSION 0.1.0 LANGUAGES C CXX)
+
+# On its own this fetches openDAQ. Inside another project that project brings openDAQ.
+if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+  set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+  include(FetchContent)
+  FetchContent_Declare(
+    openDAQ
+    GIT_REPOSITORY https://github.com/openDAQ/openDAQ.git
+    GIT_TAG 53a33d5f34dccab7ff8c28d34791a85faecc1e86 # release-candidate/3.50 as of 2026-12-22
+  )
+  set(OPENDAQ_ENABLE_TESTS OFF CACHE BOOL "")
+  set(OPENDAQ_ENABLE_TEST_UTILS OFF CACHE BOOL "")
+  set(OPENDAQ_ENABLE_ACCESS_CONTROL OFF CACHE BOOL "")
+  set(OPENDAQ_GENERATE_PYTHON_BINDINGS OFF CACHE BOOL "")
+  set(OPENDAQ_GENERATE_DELPHI_BINDINGS OFF CACHE BOOL "")
+  set(OPENDAQ_GENERATE_CSHARP_BINDINGS OFF CACHE BOOL "")
+  set(BOOST_LOCALE_ENABLE_ICU OFF CACHE BOOL "")
+  set(DAQMODULES_AUDIO_DEVICE_MODULE ON CACHE BOOL "") # brings miniaudio, the tests record with its WAV writer
+  FetchContent_MakeAvailable(openDAQ)
+endif()
 opendaq_set_cmake_folder_context(TARGET_FOLDER_NAME)
-project(VoiceFbModule VERSION 0.1.0 LANGUAGES CXX)
 
 add_subdirectory(src)
 
