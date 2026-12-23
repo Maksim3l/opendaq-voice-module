@@ -165,7 +165,11 @@ void AudioStream::openStream(AudioDirection direction, const std::shared_ptr<Aud
     if (!open)
     {
         shareMode = ma_share_mode_shared;
-        check(ma_device_init(&ctx->native()->context, &config, &impl->device), "Can not open \"" + device.name + "\"");
+        const ma_result result = ma_device_init(&ctx->native()->context, &config, &impl->device);
+        // The system default is always listed, so on its own it means there is nothing to open
+        if (result != MA_SUCCESS && ctx->enumerate(direction).size() <= 1)
+            throw std::runtime_error(isCapture ? "No microphone is connected" : "No headphones or speakers are connected");
+        check(result, "Can not open \"" + device.name + "\"");
         open = true;
     }
 
