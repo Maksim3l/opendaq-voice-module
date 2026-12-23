@@ -6,6 +6,7 @@
 #include <voice_fb_module/speech_finder.h>
 #include <voice_fb_module/playback_buffer.h>
 #include <opendaq/opendaq.h>
+#include <opendaq/module_manager_utils_ptr.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -915,6 +916,19 @@ static void testAiVoice()
     std::filesystem::remove(std::filesystem::u8path(path));
 }
 
+// An app shows how a block looks without adding it. That must not open the microphone.
+static void testMicOutsideGraph()
+{
+    const auto instance = daq::Instance(".");
+    const auto modules = instance.getContext().getModuleManager().asPtr<daq::IModuleManagerUtils>();
+    const daq::FunctionBlockPtr alone = modules.createFunctionBlock("VoiceMicInput", nullptr, nullptr, "alone");
+    CHECK(static_cast<daq::Int>(alone.getPropertyValue("PeriodFrames")) == 0);
+    CHECK(alone.getSignals()[0].getDescriptor().assigned());
+    alone.remove();
+    const auto added = instance.addFunctionBlock("VoiceMicInput");
+    CHECK(static_cast<daq::Int>(added.getPropertyValue("PeriodFrames")) > 0);
+}
+
 int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -940,6 +954,7 @@ int main(int argc, char** argv)
         {"hall", testHall},
         {"background", testBackground},
         {"keyboard", testKeyboard},
+        {"preview", testMicOutsideGraph},
     };
     for (const auto& [name, test] : tests)
     {

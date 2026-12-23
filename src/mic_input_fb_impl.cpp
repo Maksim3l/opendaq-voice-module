@@ -22,6 +22,7 @@ MicInputFbImpl::MicInputFbImpl(std::shared_ptr<AudioContext> audioContext,
                                const StringPtr& localId)
     : FunctionBlock(CreateType(), ctx, parent, localId)
     , audioContext(std::move(audioContext))
+    , isInGraph(parent.assigned())
 {
     initComponentStatus();
     audioSignal = createAndAddSignal("Audio");
@@ -83,6 +84,8 @@ void MicInputFbImpl::restart()
                          .build();
     timeSignal.setDescriptor(timeDescriptor);
     audioSignal.setDescriptor(audioDescriptor);
+    if (!isInGraph)
+        return;
 
     const auto sinceEpoch = std::chrono::system_clock::now().time_since_epoch();
     nextTick = static_cast<Int>(std::chrono::duration<double>(sinceEpoch).count() * sampleRate);

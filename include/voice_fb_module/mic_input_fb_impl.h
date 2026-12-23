@@ -26,6 +26,7 @@ private:
     void writeTestSound(float* samples, size_t count);
 
     std::shared_ptr<AudioContext> audioContext;
+    const bool isInGraph; // the microphone stays closed for a block made only to look at it
     std::vector<AudioDeviceEntry> devices;
     AudioStream stream;
 
